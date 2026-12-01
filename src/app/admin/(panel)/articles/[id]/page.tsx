@@ -10,31 +10,37 @@ import { allowedNext, canEditArticle, canViewArticle, type Status } from "@/lib/
 import { toDoc } from "@/lib/blocks";
 import { toLocalInput } from "@/lib/time";
 import { fmtDateTime, loc, type L } from "@/lib/i18n";
+import { LANGS, LABEL, isLang } from "@/lib/locales";
+import { TR_STATUSES, trMatrix, type TrState } from "@/lib/translations";
 import { Editor } from "@/components/editor/editor";
 import { CoverField, AlbumField, TagPicker } from "@/components/admin/fields";
 import { ConfirmButton } from "@/components/admin/confirm-button";
 import { SubmitButton } from "@/components/admin/submit-button";
-import { StatusBadge, Flash } from "@/components/admin/bits";
+import { StatusBadge, Flash, TrBadge } from "@/components/admin/bits";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
-import { saveArticle, changeStatus, deleteArticle } from "../actions";
+import { saveArticle, changeStatus, deleteArticle, setTranslationStatus, linkTranslation, unlinkTranslation } from "../actions";
 import { addTrending, removeTrending } from "../../trending/actions";
+import { hp } from "@/lib/locales";
 
 const FORMATS = ["NEWS", "PHOTO_NEWS", "GALLERY", "INVESTIGATION", "VIDEO", "INTERVIEW", "ANNOUNCEMENT"];
-type SP = { e?: string; ok?: string };
+type SP = { e?: string; ok?: string; lang?: string; link?: string };
 export default async function Edit({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<SP> }) {
   const u = await requirePerm("article.create"); const { t, lang: ui } = await adminT();
   const { id } = await params, sp = await searchParams;
-  const a = id === "new" ? null : await db.article.findUnique({ where: { id: Number(id) || 0 }, include: { translations: true, tags: true, cover: true, submission: { select: { id: true } }, images: { orderBy: { position: "asc" }, include: { media: true } }, author: { select: { name: true } } } });
+  const a = id === "new" ? null : await db.article.findUnique({ where: { id: Number(id) || 0 }, include: { translations: true, sections: { select: { id: true } }, projects: { select: { projectId: true } }, tags: true, cover: true, submission: { select: { id: true } }, images: { orderBy: { position: "asc" }, include: { media: true } }, author: { select: { name: true } } } });
   if (id !== "new" && (!a || !canViewArticle(u, a))) notFound();
-  // One language: Uzbek Cyrillic. A legacy post that only has another language opens that record.
+  // One page = one language version of the article. Default: Uzbek Cyrillic (a legacy post that only has another language opens that one); ?lang= picks another.
   const main = a?.translations.find((x) => x.lang === "uz") ?? a?.translations[0];
-  const lang: L = (main?.lang as L | undefined) ?? "uz";
+  const lang: L = isLang(sp.lang ?? "") ? (sp.lang as L) : ((main?.lang as L | undefined) ?? "uz");
   const editable = !a || canEditArticle(u, a), tr = a?.translations.find((x) => x.lang === lang);
-  const [cats, tags, log] = await Promise.all([db.category.findMany({ orderBy: { order: "asc" } }), db.tag.findMany({ orderBy: { key: "asc" }, include: { _count: { select: { articles: true } } } }), a ? db.activity.findMany({ where: { articleId: a.id }, orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : []]);
+  const [cats, sections, projects, tags, log] = await Promise.all([db.category.findMany({ orderBy: { order: "asc" } }), db.editorialSection.findMany({ where: { active: true }, orderBy: { order: "asc" } }), db.specialProject.findMany({ orderBy: { id: "desc" }, take: 200, include: { translations: { select: { lang: true, title: true } } } }), db.tag.findMany({ orderBy: { key: "asc" }, include: { _count: { select: { articles: true } } } }), a ? db.activity.findMany({ where: { articleId: a.id }, orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : []]);
   const next = a ? allowedNext(u, a) : [], dto = (m: NonNullable<typeof a>["cover"]) => m && { id: m.id, path: m.path, kind: m.kind, mime: m.mime, size: m.size, filename: m.filename, alt: m.alt, caption: m.caption, credit: m.credit };
-  const mayPublish = can(u, "article.publish") || !!u.canPublish, live = a?.status === "PUBLISHED";
+  const mayPublish = can(u, "article.publish") || !!u.canPublish, live = a?.status === "PUBLISHED", mx = trMatrix(a?.translations ?? []), curState: TrState = mx[lang];
+  const trOptions = (cur: TrState) => TR_STATUSES.filter((x) => x === cur || x === "DRAFT" || x === "REVIEW" || (x === "PUBLISHED" && mayPublish) || (x === "ARCHIVED" && can(u, "article.archive")));
+  const q = (sp.link ?? "").trim().slice(0, 100), groupLangs = new Set(a?.translations.map((x) => x.lang));
+  const candidates = a && q && can(u, "article.editAny") ? (await db.article.findMany({ where: { id: { not: a.id }, translations: { some: { title: { contains: q, mode: "insensitive" } } } }, orderBy: { id: "desc" }, take: 30, include: { translations: { select: { lang: true, title: true, slug: true } } } })).filter((c) => c.translations.length === 1 && !groupLangs.has(c.translations[0].lang)).slice(0, 8) : [];
   const hid = (to: string) => <><input type="hidden" name="articleId" value={a!.id} /><input type="hidden" name="to" value={to} /></>;
   return (
     <div className="space-y-5">
@@ -43,18 +49,42 @@ export default async function Edit({ params, searchParams }: { params: Promise<{
         <h1 className="text-xl font-extrabold tracking-tight">{a ? t("post_edit_title") : t("post_create_title")}</h1>
         {a && <><StatusBadge s={a.status as Status} />{a.submission && <Badge tone="blue">{t("source_telegram")}</Badge>}<span className="text-xs text-mute">{t("by_author", { name: a.author?.name ?? "—" })}</span>
           <span className="ml-auto flex gap-2">
-            {live && tr && <Link href={`/${lang}/article/${tr.slug}`} target="_blank" className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-surface px-3.5 py-2 text-sm font-semibold shadow-sm hover:bg-band">{t("post_view_site")}<ExternalLink className="size-3.5" aria-hidden /></Link>}
-            <Link href={`/admin/articles/${a.id}/preview`} target="_blank" className="inline-flex items-center rounded-lg border border-rule bg-surface px-3.5 py-2 text-sm font-semibold shadow-sm hover:bg-band">{t("preview")}</Link></span></>}
+            {live && tr && <Link href={hp(lang, `/article/${tr.slug}`)} target="_blank" className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-surface px-3.5 py-2 text-sm font-semibold shadow-sm hover:bg-band">{t("post_view_site")}<ExternalLink className="size-3.5" aria-hidden /></Link>}
+            <Link href={`/admin/articles/${a.id}/preview?lang=${lang}`} target="_blank" className="inline-flex items-center rounded-lg border border-rule bg-surface px-3.5 py-2 text-sm font-semibold shadow-sm hover:bg-band">{t("preview")}</Link></span></>}
       </div>
       <Flash sp={sp} />
+      {a && (
+        <Card><CardHeader>{t("translations")}</CardHeader><CardBody className="space-y-4">
+          <ul className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">{LANGS.map((l) => { const st = mx[l], row = a.translations.find((x) => x.lang === l); return (
+            <li key={l} className={`rounded-xl border p-3 ${l === lang ? "border-accent ring-1 ring-accent/60" : "border-rule"} bg-surface`}>
+              <div className="flex items-center justify-between gap-2"><Link href={`/admin/articles/${a.id}?lang=${l}`} className="text-sm font-bold hover:underline" aria-current={l === lang ? "page" : undefined}>{LABEL[l]}</Link><TrBadge s={st} /></div>
+              {row ? <p className="mt-1 truncate text-xs text-mute" title={row.title}>{row.title}</p> : <p className="mt-1 text-xs text-mute">{t("tr_missing_hint")}</p>}
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                {row ? <>{editable && <form action={setTranslationStatus} className="flex items-center gap-1.5"><input type="hidden" name="articleId" value={a.id} /><input type="hidden" name="lang" value={l} />
+                    <Select name="to" defaultValue={st} aria-label={t("tr_status")} className="!h-8 !w-auto !py-0 text-xs">{trOptions(st).map((x) => <option key={x} value={x}>{t(`trs_${x}`)}</option>)}</Select><SubmitButton size="sm" variant="outline">{t("tr_set")}</SubmitButton></form>}
+                  {editable && can(u, "article.editAny") && a.translations.length > 1 && <form action={unlinkTranslation}><input type="hidden" name="articleId" value={a.id} /><input type="hidden" name="lang" value={l} /><ConfirmButton size="sm" variant="ghost" title={t("tr_unlink")} message={t("confirm_unlink", { lang: LABEL[l] })} confirmLabel={t("tr_unlink")}>{t("tr_unlink")}</ConfirmButton></form>}</>
+                  : <Link href={`/admin/articles/${a.id}?lang=${l}`} className="inline-flex h-8 items-center rounded-lg border border-rule px-3 text-xs font-semibold hover:bg-band">{t("tr_create")}</Link>}
+              </div></li>); })}</ul>
+          <p className="text-xs text-mute">{t("tr_independent_note")}</p>
+          {can(u, "article.editAny") && (
+            <details open={!!q} className="rounded-xl border border-rule"><summary className="cursor-pointer select-none px-4 py-2.5 text-sm font-bold">{t("tr_link_existing")}</summary>
+              <div className="space-y-3 border-t border-rule p-4"><form className="flex gap-2"><input type="hidden" name="lang" value={lang} /><Input name="link" defaultValue={q} placeholder={t("search_title")} aria-label={t("search_title")} className="max-w-sm" /><SubmitButton variant="outline">{t("find_article")}</SubmitButton></form>
+                <p className="text-xs text-mute">{t("tr_link_hint")}</p>
+                {q && (candidates.length === 0 ? <p className="text-sm text-mute">{t("no_results")}</p> : <ul className="divide-y divide-rule rounded-xl border border-rule">{candidates.map((c) => <li key={c.id} className="flex items-center gap-2 p-2.5 text-sm"><span className="shrink-0 rounded-md bg-band px-1.5 py-0.5 text-[10.5px] font-bold">{c.translations[0].lang.toUpperCase()}</span><span className="min-w-0 flex-1 truncate">{c.translations[0].title}</span>
+                  <form action={linkTranslation}><input type="hidden" name="articleId" value={a.id} /><input type="hidden" name="sourceId" value={c.id} /><ConfirmButton size="sm" variant="primary" title={t("tr_link")} message={t("confirm_link", { title: c.translations[0].title })} confirmLabel={t("tr_link")}>{t("tr_link")}</ConfirmButton></form></li>)}</ul>)}
+              </div></details>)}
+        </CardBody></Card>)}
+      {a && !tr && <p className="rounded-xl border border-accent/50 bg-accent/10 p-4 text-sm font-semibold">{t("tr_creating_note", { lang: LABEL[lang] })}</p>}
       {a?.status === "REJECTED" && a.reviewNote && <p className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm"><strong>{t("rejected_note")}:</strong> {a.reviewNote}</p>}
       {!editable ? <p className="rounded-xl border border-rule bg-band p-4 text-sm">{t("read_only_article")}</p> : (
-        <form action={saveArticle} className="grid gap-5 lg:grid-cols-[1fr_20rem]">
+        <form key={`${a?.id ?? "new"}-${lang}`} action={saveArticle} className="grid gap-5 lg:grid-cols-[1fr_20rem]">
           <input type="hidden" name="articleId" value={a?.id ?? 0} />
+          {a ? <input type="hidden" name="lang" value={lang} /> : null}
+          <input type="hidden" name="syncSections" value="1" /><input type="hidden" name="syncProjects" value="1" />
           {!a && <input type="hidden" name="formKey" value={randomUUID()} />}{/* identifies this one new-article form, so a repeated submit cannot create a second article */}
           <div className="min-w-0 space-y-3">
             <Input name="title" required maxLength={300} defaultValue={tr?.title} placeholder={t("headline")} aria-label={t("headline")} className="h-12 text-xl font-extrabold" />
-            <Editor key={a?.id ?? "new"} name="doc" initial={toDoc(tr?.blocks)} required />
+            <Editor key={`${a?.id ?? "new"}-${lang}`} name="doc" initial={toDoc(tr?.blocks)} required />
             <Field label={t("summary_optional")}><Textarea name="description" rows={2} maxLength={800} defaultValue={tr?.description} /></Field>
           </div>
           <aside className="space-y-4 lg:sticky lg:top-20 lg:self-start">
@@ -64,8 +94,12 @@ export default async function Edit({ params, searchParams }: { params: Promise<{
                 <SubmitButton name="intent" value="save" variant={live ? "primary" : "outline"} className="h-11 w-full">{a ? t("post_save_changes") : t("post_save_draft")}</SubmitButton>
                 {!live && <SubmitButton name="intent" value="publish" variant="primary" className="h-11 w-full text-[15px]">{mayPublish ? t("post_publish") : t("post_submit_review")}</SubmitButton>}
               </div>
+              {!a && <Field label={t("language")}><Select name="lang" defaultValue={isLang(sp.lang ?? "") ? sp.lang : "uz"}>{LANGS.map((l) => <option key={l} value={l}>{LABEL[l]}</option>)}</Select></Field>}
+              <Field label={t("tr_status")} hint={t("tr_status_hint")}><Select name="trStatus" defaultValue={curState === "NONE" ? "DRAFT" : curState}>{trOptions(curState).map((x) => <option key={x} value={x}>{t(`trs_${x}`)}</option>)}</Select></Field>
               <Field label={t("category")}><Select name="categoryId" defaultValue={a?.categoryId ?? ""}><option value="">—</option>{cats.map((c) => <option key={c.id} value={c.id}>{loc(c.names, ui) || c.key}</option>)}</Select></Field>
             </CardBody></Card>
+            {sections.length > 0 && <Card><CardHeader>{t("editorial_sections")}</CardHeader><CardBody><ul className="space-y-1.5">{sections.map((x) => <li key={x.id}><label className="flex items-center gap-2 text-sm"><input type="checkbox" name="sectionIds" value={x.id} defaultChecked={a?.sections.some((y) => y.id === x.id)} />{loc(x.names, ui) || x.key}</label></li>)}</ul></CardBody></Card>}
+            {projects.length > 0 && <Card><CardHeader>{t("special_projects")}</CardHeader><CardBody><ul className="max-h-48 space-y-1.5 overflow-y-auto">{projects.map((x) => <li key={x.id}><label className="flex items-center gap-2 text-sm"><input type="checkbox" name="projectIds" value={x.id} defaultChecked={a?.projects.some((y) => y.projectId === x.id)} /><span className="truncate">{(x.translations.find((y) => y.lang === "uz") ?? x.translations[0])?.title ?? x.key}</span>{x.status !== "PUBLISHED" && <span className="text-[10.5px] text-mute">({t("proj_DRAFT")})</span>}</label></li>)}</ul></CardBody></Card>}
             <Card><CardHeader>{t("cover")}</CardHeader><CardBody><CoverField initial={dto(a?.cover ?? null)} /></CardBody></Card>
             <details className="group rounded-xl border border-rule bg-surface shadow-[var(--shadow-card)]">
               <summary className="cursor-pointer select-none px-5 py-3.5 text-sm font-bold tracking-tight">{t("more_options")}</summary>

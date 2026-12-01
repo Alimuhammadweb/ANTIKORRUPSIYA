@@ -16,7 +16,8 @@ import { slugify } from "@/lib/slug";
 import { SITE_URL } from "@/lib/settings";
 
 const MAX_IMAGES = 10;
-const view = (slug: string) => ({ path: `/uz/article/${slug}`, url: `${SITE_URL}/uz/article/${slug}` });
+// The default language (Uzbek Cyrillic) has no URL prefix; the old /uz/... form still works (it redirects).
+const view = (slug: string) => ({ path: `/article/${slug}`, url: `${SITE_URL}/article/${slug}` });
 /** Response for a submission that already exists: the same article with its real current status and link. */
 async function duplicateOf(key: string) {
   const dup = await db.telegramSubmission.findUnique({ where: { idempotencyKey: key }, select: { articleId: true, article: { select: { status: true, translations: { where: { lang: "uz" }, select: { title: true, slug: true }, take: 1 } } } } });

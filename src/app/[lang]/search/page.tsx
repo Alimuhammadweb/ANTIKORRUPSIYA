@@ -5,6 +5,7 @@ import { isLang, T, loc } from "@/lib/i18n";
 import { listArticles } from "@/lib/queries";
 import { Search as SearchIcon } from "lucide-react";
 import { Grid, PageHeader, Pager } from "@/components/listing";
+import { hp } from "@/lib/locales";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { robots: { index: false, follow: true } };
@@ -33,7 +34,7 @@ export default async function Search({ params, searchParams }: { params: Promise
         <select name="sort" defaultValue={sp.sort ?? "new"} aria-label={t.sort} className={ctl}><option value="new">{t.newest}</option><option value="views">{t.mostViewed}</option></select>
         <button className="h-12 rounded-xl bg-accent px-7 text-sm font-bold text-navy shadow-sm transition-colors hover:bg-accent-strong">{t.find}</button></form></PageHeader>
       <div className="wrap py-10 md:py-12">
-        {r ? <><p className="mb-8 text-sm font-semibold text-mute">{r.total} {t.results}</p><Grid items={r.items} lang={lang} empty={t.noResults} bigFirst={false} /><Pager lang={lang} path={`/${lang}/search`} params={{ q, cat: sp.cat, sort: sp.sort }} page={page} pages={r.pages} /></>
+        {r ? <><p className="mb-8 text-sm font-semibold text-mute">{r.total} {t.results}</p><Grid items={r.items} lang={lang} empty={t.noResults} bigFirst={false} /><Pager lang={lang} path={hp(lang, `/search`)} params={{ q, cat: sp.cat, sort: sp.sort }} page={page} pages={r.pages} /></>
           : <div className="grid place-items-center rounded-xl border border-dashed border-rule bg-band/50 px-6 py-20 text-center"><SearchIcon className="mb-3 size-8 text-mute/60" strokeWidth={1.5} aria-hidden /><p className="max-w-sm text-mute">{t.searchHint}</p></div>}
       </div>
     </main>

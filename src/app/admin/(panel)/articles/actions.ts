@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { requirePerm } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { saveArticleCore, changeStatusCore, type Outcome } from "@/lib/article-save";
+import { setTranslationStatusCore, linkTranslationCore, unlinkTranslationCore } from "@/lib/translations";
 
 const bounce = (to: string, code: string, kind: "e" | "ok" = "e"): never => redirect(`${to}${to.includes("?") ? "&" : "?"}${kind}=${code}`);
 const finish = (r: Outcome): never => { for (const path of r.revalidate ?? []) revalidatePath(path); return bounce(r.to, r.code, r.kind); };
@@ -12,6 +13,10 @@ const finish = (r: Outcome): never => { for (const path of r.revalidate ?? []) r
 // The rules live in @/lib/article-save (testable, never exposed as an endpoint); the actions add the session check, cache refresh and redirect.
 export async function saveArticle(f: FormData) { return finish(await saveArticleCore(await requirePerm("article.create"), f)); }
 export async function changeStatus(f: FormData) { return finish(await changeStatusCore(await requirePerm("article.create"), f)); }
+
+export async function setTranslationStatus(f: FormData) { return finish(await setTranslationStatusCore(await requirePerm("article.create"), f)); }
+export async function linkTranslation(f: FormData) { return finish(await linkTranslationCore(await requirePerm("article.create"), f)); }
+export async function unlinkTranslation(f: FormData) { return finish(await unlinkTranslationCore(await requirePerm("article.create"), f)); }
 
 export async function deleteArticle(f: FormData) {
   const u = await requirePerm("article.delete"); const id = Number(f.get("articleId")), list = "/admin/articles";

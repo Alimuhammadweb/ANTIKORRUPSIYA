@@ -2,6 +2,8 @@ import { CheckCircle2, AlertCircle } from "lucide-react";
 import { adminT } from "@/lib/admin-i18n";
 import { Badge } from "@/components/ui/card";
 import type { Status } from "@/lib/workflow";
+import { LANGS } from "@/lib/locales";
+import type { TrState } from "@/lib/translations";
 
 const TONE: Record<Status, "gray" | "amber" | "blue" | "green" | "red"> = { DRAFT: "gray", PENDING: "amber", APPROVED: "blue", SCHEDULED: "blue", PUBLISHED: "green", REJECTED: "red", ARCHIVED: "gray" };
 export async function StatusBadge({ s }: { s: Status }) { const { t } = await adminT(); return <Badge tone={TONE[s]}>{t(`status_${s}`)}</Badge>; }
@@ -20,4 +22,14 @@ export function AdminPager({ base, params, page, pages, prev, next }: { base: st
   const href = (p: number) => { const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]); q.set("page", String(p)); return `${base}?${q}`; };
   const c = "inline-flex h-9 items-center rounded-lg border border-rule bg-surface px-4 text-sm font-semibold shadow-sm transition-colors hover:border-mute/50 hover:bg-band";
   return <nav className="mt-6 flex items-center justify-between">{page > 1 ? <a className={c} href={href(page - 1)}>← {prev}</a> : <span />}<span className="text-sm font-medium text-mute">{page} / {pages}</span>{page < pages ? <a className={c} href={href(page + 1)}>{next} →</a> : <span />}</nav>;
+}
+
+const TR_TONE: Record<TrState, "gray" | "amber" | "blue" | "green"> = { NONE: "gray", DRAFT: "amber", REVIEW: "blue", PUBLISHED: "green", ARCHIVED: "gray" };
+const TR_DOT: Record<TrState, string> = { NONE: "border border-dashed border-mute/50 text-mute/70", DRAFT: "bg-amber-500/20 text-amber-800 dark:text-amber-300", REVIEW: "bg-sky-500/20 text-sky-800 dark:text-sky-300", PUBLISHED: "bg-emerald-500/25 text-emerald-800 dark:text-emerald-300", ARCHIVED: "bg-slate-500/20 text-slate-600 dark:text-slate-300" };
+/** State of one language version: no version / draft / review / published / archived. A missing version is never shown as ready. */
+export async function TrBadge({ s }: { s: TrState }) { const { t } = await adminT(); return <Badge tone={TR_TONE[s]}>{t(`trs_${s}`)}</Badge>; }
+/** The six language indicators of one article (one chip per language, coloured by state, each linking to that language's editor). */
+export async function TrDots({ articleId, matrix }: { articleId: number; matrix: Record<string, TrState> }) {
+  const { t } = await adminT();
+  return <span className="inline-flex flex-wrap gap-1" role="list" aria-label={t("translations")}>{LANGS.map((l) => <a key={l} role="listitem" href={`/admin/articles/${articleId}?lang=${l}`} title={`${l.toUpperCase()}: ${t(`trs_${matrix[l]}`)}`} className={`inline-flex h-[22px] min-w-[2.1rem] items-center justify-center rounded-md px-1.5 text-[10.5px] font-bold tracking-wide ${TR_DOT[matrix[l]]}`}>{l.toUpperCase()}</a>)}</span>;
 }

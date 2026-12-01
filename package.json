@@ -11,6 +11,7 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "prisma db seed",
+    "db:seed:nav": "tsx prisma/seed-navigation.ts",
     "media:import": "tsx prisma/import-media.ts",
     "media:sanitize": "tsx prisma/sanitize-media.ts"
   },

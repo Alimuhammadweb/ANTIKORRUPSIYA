@@ -9,6 +9,7 @@ import { Card, CardRow, Meta, SectionHead, Thumb, formatLabel, href, imageOf } f
 import { HeroSlider, type Slide } from "@/components/hero-slider";
 import { listArticles, slugOf, type Item } from "@/lib/queries";
 import { alternatesFor } from "@/lib/seo";
+import { hp } from "@/lib/locales";
 
 export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ lang: string }> }): Promise<Metadata> {
@@ -17,7 +18,7 @@ export async function generateMetadata({ params }: { params: Promise<{ lang: str
 }
 type Kind = HomeBlock["kind"];
 const MORE: Partial<Record<Kind, string>> = { LATEST: "latest", POPULAR: "popular", TRENDING: "trending", INVESTIGATIONS: "investigations", ANNOUNCEMENTS: "announcements" };
-const moreOf = (b: HomeBlock, lang: L) => b.kind === "CATEGORY" && b.category ? `/${lang}/category/${slugOf(b.category, lang)}` : MORE[b.kind] ? `/${lang}/${MORE[b.kind]}` : undefined;
+const moreOf = (b: HomeBlock, lang: L) => b.kind === "CATEGORY" && b.category ? hp(lang, `/category/${slugOf(b.category, lang)}`) : MORE[b.kind] ? hp(lang, `/${MORE[b.kind]}`) : undefined;
 const box = "rounded-2xl border border-rule bg-surface shadow-[var(--shadow-card)]";
 const panel = "rounded-xl border border-line bg-surface shadow-[var(--shadow-card)]";
 const COLS = ["", "", "md:grid-cols-2", "md:grid-cols-2 lg:grid-cols-3"];
@@ -84,7 +85,7 @@ function toSlide(a: Item, lang: L): Slide {
   const tr = a.translations[0], text = plainText(tr.blocks).replace(/\s+/g, " ").trim(), words = text.split(" ").filter(Boolean).length;
   const excerpt = (text.startsWith(tr.title) ? text.slice(tr.title.length).trim() : text).slice(0, 200);
   return { id: a.id, href: href(lang, a), img: imageOf(a), badge: formatLabel(a, lang) ?? (a.category ? loc(a.category.names, lang) : undefined),
-    badgeHref: a.format === "INVESTIGATION" ? `/${lang}/investigations` : a.format === "ANNOUNCEMENT" ? `/${lang}/announcements` : a.category ? `/${lang}/category/${slugOf(a.category, lang)}` : undefined,
+    badgeHref: a.format === "INVESTIGATION" ? hp(lang, `/investigations`) : a.format === "ANNOUNCEMENT" ? hp(lang, `/announcements`) : a.category ? hp(lang, `/category/${slugOf(a.category, lang)}`) : undefined,
     title: tr.title, description: tr.description || excerpt, date: fmtDay(a.publishedAt, lang), dateTime: a.publishedAt?.toISOString(), mins: `${Math.max(1, Math.round(words / 190))} ${T[lang].minRead}` };
 }
 /** Chooses the carousel slides and the side list. The editors' choices (Admin -> Homepage) always come first; when they are fewer than four,

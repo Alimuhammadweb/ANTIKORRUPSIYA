@@ -4,15 +4,15 @@ import { db } from "@/lib/db";
 import { requirePerm } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { slugify } from "@/lib/slug";
-import { readUz, buildUzSlugs, slugClash } from "@/lib/taxonomy";
+import { readAllLocales, buildAllSlugs, slugClash } from "@/lib/taxonomy";
 
 const go = (q: string): never => redirect(`/admin/categories?${q}`);
 export async function saveCategory(f: FormData) {
   const u = await requirePerm("taxonomy.manage"); const id = Number(f.get("id")) || 0, back = id ? `edit=${id}&` : "new=1&";
   const prev = id ? await db.category.findUnique({ where: { id } }) : null; if (id && !prev) go("e=not_found");
-  const names = readUz(f, "name", prev?.names), descriptions = readUz(f, "desc", prev?.descriptions, 600);
+  const names = readAllLocales(f, "name", prev?.names), descriptions = readAllLocales(f, "desc", prev?.descriptions, 600);
   if (!names.uz) go(`${back}e=names_required`);
-  const slugs = buildUzSlugs(names.uz, String(f.get("slug_uz") ?? "").trim().slice(0, 100), prev?.slugs); if (!slugs) go(`${back}e=invalid`);
+  const slugs = buildAllSlugs(f, names, prev?.slugs); if (!slugs) go(`${back}e=invalid`);
   const others = await db.category.findMany({ where: id ? { NOT: { id } } : {}, select: { key: true, slugs: true } });
   if (slugClash(slugs!, others)) go(`${back}e=slug_taken`);
   const order = Math.max(0, Math.min(9999, Number(f.get("order")) || 0)), active = f.get("active") === "on";

@@ -1,7 +1,8 @@
 import { cache } from "react";
 import { db } from "./db";
-export type Site = { footer: Record<"uz" | "en" | "ru", string>; telegram: string; facebook: string; x: string; youtube: string; instagram: string; email: string };
-export const DEFAULT_SITE: Site = { footer: { uz: "", en: "", ru: "" }, telegram: "https://t.me/antikorruz", facebook: "https://www.facebook.com/JaxongirTulyaganov?mibextid=ZbWKwL", x: "", youtube: "https://www.youtube.com/@jahongir_tulyaganov", instagram: "https://www.instagram.com/jahongir_tolaganov_rasmiy/", email: "" };
+import type { L } from "./locales";
+export type Site = { footer: Record<L, string>; telegram: string; facebook: string; x: string; youtube: string; instagram: string; email: string };
+export const DEFAULT_SITE: Site = { footer: { uz: "", uzl: "", qq: "", qqc: "", ru: "", en: "" }, telegram: "https://t.me/antikorruz", facebook: "https://www.facebook.com/JaxongirTulyaganov?mibextid=ZbWKwL", x: "", youtube: "https://www.youtube.com/@jahongir_tulyaganov", instagram: "https://www.instagram.com/jahongir_tolaganov_rasmiy/", email: "" };
 const SOCIAL = ["telegram", "facebook", "x", "youtube", "instagram"] as const;
 export const getSite = cache(async (): Promise<Site> => {
   const row = await db.platformSetting.findUnique({ where: { key: "site" } }).catch(() => null), v = (row?.value as Partial<Site>) ?? {};

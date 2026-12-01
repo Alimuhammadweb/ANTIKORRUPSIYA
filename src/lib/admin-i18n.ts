@@ -6,7 +6,8 @@ export const ADMIN_LANG_COOKIE = "alang";
 export async function adminLang(): Promise<L> { return "uz"; }
 export type TFn = (k: AKey | (string & {}), vars?: Record<string, string | number>) => string;
 export const makeT = (lang: L): TFn => (k, vars) => {
-  let s = (DICT[lang] as Record<string, string>)[k] ?? (DICT.en as Record<string, string>)[k] ?? k;
+  const d = (lang in DICT ? DICT[lang as keyof typeof DICT] : DICT.uz) as Record<string, string>; // the admin panel exists in uz / ru / en only
+  let s = d[k] ?? (DICT.en as Record<string, string>)[k] ?? k;
   if (vars) for (const [a, b] of Object.entries(vars)) s = s.replaceAll(`{${a}}`, String(b));
   return s;
 };

@@ -45,4 +45,10 @@ export async function apiUser(p?: Perm): Promise<Staff | null> {
   const u = await currentUser();
   return u && (!p || can(u, p)) ? u : null;
 }
+/** CSRF guard for the admin API routes that change data: a browser always sends Origin on cross-site POSTs, so a request whose Origin is not this site is refused.
+ *  (Server actions are already protected by Next.js's own Origin check; the session cookie is SameSite=Lax HttpOnly.) Requests without Origin (curl, server to server) are decided by the session alone. */
+export function sameOrigin(req: Request): boolean {
+  const o = req.headers.get("origin"); if (!o) return true;
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host"); try { return new URL(o).host === host; } catch { return false; }
+}
 export type { Role };

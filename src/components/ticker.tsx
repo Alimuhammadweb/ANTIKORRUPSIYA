@@ -2,6 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { visible } from "@/lib/visible";
 import { T, type L } from "@/lib/i18n";
+import { hp } from "@/lib/locales";
 // Shows only active, currently valid items in this language; renders nothing when there are none.
 // Long headlines scroll as a marquee (pauses on hover/focus; static + scrollable for reduced-motion users).
 export async function Ticker({ lang }: { lang: L }) {
@@ -16,7 +17,7 @@ export async function Ticker({ lang }: { lang: L }) {
     <ul className="flex shrink-0 items-center" {...(dup ? { "data-dup": "", "aria-hidden": true } : {})}>
       {items.map((i) => { const l = links.find((x) => x.articleId === i.articleId); return (
         <li key={i.id} className="flex shrink-0 items-center text-[13.5px] font-medium">
-          {l ? <Link href={`/${lang}/article/${l.slug}`} tabIndex={dup ? -1 : undefined} className="transition-colors hover:text-accent-ink hover:underline">{i.text}</Link> : <span>{i.text}</span>}
+          {l ? <Link href={hp(lang, `/article/${l.slug}`)} tabIndex={dup ? -1 : undefined} className="transition-colors hover:text-accent-ink hover:underline">{i.text}</Link> : <span>{i.text}</span>}
           <span aria-hidden className="mx-5 size-1 rounded-full bg-accent" />
         </li>); })}
     </ul>

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiUser } from "@/lib/auth";
+import { apiUser, sameOrigin } from "@/lib/auth";
 import { storeFile } from "@/lib/media";
 import { limited } from "@/lib/ratelimit";
 import { logActivity } from "@/lib/activity";
@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 // Upload API: the browser sends the file (multipart field "file") to the application, which validates it
 // on the server and stores the bytes in PostgreSQL. Identical bytes are stored once and reused.
 export async function POST(req: NextRequest) {
+  if (!sameOrigin(req)) return NextResponse.json({ error: "forbidden" }, { status: 403 }); // CSRF: cross-site form posts are refused
   const u = await apiUser("media.upload"); if (!u) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   if (await limited(`upload:${u.id}`, 120, 60_000)) return NextResponse.json({ error: "rate_limited" }, { status: 429 });
   const f = await req.formData().catch(() => null), file = f?.get("file");

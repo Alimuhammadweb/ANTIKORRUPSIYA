@@ -6,7 +6,8 @@ type TFn = (k: string, vars?: Record<string, string | number>) => string;
 const Ctx = createContext<{ t: TFn; lang: L }>({ t: (k) => k, lang: "en" });
 export function AdminI18nProvider({ lang, children }: { lang: L; children: React.ReactNode }) {
   const value = useMemo(() => ({ lang, t: ((k, vars) => {
-    let s = (DICT[lang] as Record<string, string>)[k] ?? (DICT.en as Record<string, string>)[k] ?? k;
+    const d = (lang in DICT ? DICT[lang as keyof typeof DICT] : DICT.uz) as Record<string, string>;
+    let s = d[k] ?? (DICT.en as Record<string, string>)[k] ?? k;
     if (vars) for (const [a, b] of Object.entries(vars)) s = s.replaceAll(`{${a}}`, String(b));
     return s;
   }) as TFn }), [lang]);

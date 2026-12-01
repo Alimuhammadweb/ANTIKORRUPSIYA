@@ -8,7 +8,7 @@ export default function NotFound() {
       <h1 className="headline relative mt-4 text-2xl md:text-3xl">Page not found</h1>
       <p className="relative mt-3 max-w-md text-mute">Саҳифа топилмади · Страница не найдена</p>
       <p className="relative mt-8 flex flex-wrap justify-center gap-3 text-sm font-semibold">
-        {([["/uz", "Ўзбекча"], ["/en", "English"], ["/ru", "Русский"]] as const).map(([h, l], i) => <Link key={h} href={h} className={`inline-flex h-11 items-center gap-2 rounded-full px-5 transition-colors ${i === 1 ? "bg-accent text-navy hover:bg-accent-strong" : "border border-rule hover:border-accent hover:text-accent-ink"}`}>{i === 1 && <Home className="size-4" aria-hidden />}{l}</Link>)}
+        {([["/", "Ўзбекча"], ["/en", "English"], ["/ru", "Русский"]] as const).map(([h, l], i) => <Link key={h} href={h} className={`inline-flex h-11 items-center gap-2 rounded-full px-5 transition-colors ${i === 1 ? "bg-accent text-navy hover:bg-accent-strong" : "border border-rule hover:border-accent hover:text-accent-ink"}`}>{i === 1 && <Home className="size-4" aria-hidden />}{l}</Link>)}
       </p>
     </main>
   );

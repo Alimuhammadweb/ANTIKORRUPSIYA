@@ -137,3 +137,20 @@ test("pickTr: visitor language first, then Uzbek, then anything; never empty whe
   assert.deepEqual(pickTr([ru], "en"), [ru]);
   assert.deepEqual(pickTr([], "en"), []);
 });
+
+test("public interface dictionary: all 6 locales have every key, script is right, converters are sane", async () => {
+  const { T } = await import("../src/lib/i18n"); const { LANGS, uzCyrToLat, qqLatToCyr } = await import("../src/lib/locales");
+  assert.deepEqual([...LANGS], ["uz", "uzl", "qq", "qqc", "ru", "en"]);
+  const ks = Object.keys(T.en).sort();
+  for (const l of LANGS) { assert.deepEqual(Object.keys(T[l]).sort(), ks, `${l} keys`); for (const k of ks) assert.ok((T[l] as Record<string, string>)[k].trim().length > 0, `${l}.${k}`); }
+  const cyr = /[\u0400-\u04FF]/, lat = /[A-Za-z]/;
+  for (const l of ["uz", "qqc", "ru"] as const) assert.ok(cyr.test(T[l].home) && !lat.test(T[l].home.replace(/ANTIKORRUPSIYA/g, "")), `${l} home is Cyrillic`);
+  for (const l of ["uzl", "qq", "en"] as const) assert.ok(lat.test(T[l].home) && !cyr.test(T[l].home), `${l} home is Latin`);
+  assert.equal(uzCyrToLat("Бош саҳифа"), "Bosh sahifa"); assert.equal(uzCyrToLat("Ўзбекча"), "Oʻzbekcha"); assert.equal(uzCyrToLat("Енг"), "Yeng");
+  assert.equal(qqLatToCyr("Bas bet"), "Бас бет"); assert.equal(qqLatToCyr("Qaraqalpaqsha"), "Қарақалпақша");
+});
+test("language version keys: hreflang, og locale, labels and UI fallback chains exist for every locale and never loop", async () => {
+  const m = await import("../src/lib/locales");
+  for (const l of m.LANGS) { assert.ok(m.HREFLANG[l] && m.OG_LOCALE[l] && m.LABEL[l] && m.LOCALE[l]); assert.ok(!m.UI_FALLBACK[l].includes(l)); }
+  assert.equal(new Set(m.LANGS.map((l) => m.HREFLANG[l])).size, 6);
+});

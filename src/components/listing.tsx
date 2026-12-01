@@ -4,8 +4,9 @@ import { T, fmtDay, fmtViews, loc, type L } from "@/lib/i18n";
 import { slugOf, type Item } from "@/lib/queries";
 import { findNodes, firstVideo } from "@/lib/blocks";
 import { InlineVideo } from "./inline-video";
+import { hp } from "@/lib/locales";
 
-export const href = (lang: L, a: Item) => `/${lang}/article/${a.translations[0].slug}`;
+export const href = (lang: L, a: Item) => hp(lang, `/article/${a.translations[0].slug}`);
 
 /** Short label for the article format; plain news has none. */
 export function formatLabel(a: Item, lang: L): string | null {
@@ -40,10 +41,10 @@ export function Thumb({ a, lang, ratio = "aspect-[3/2]", play, badge = true, cla
   );
 }
 export function Kicker({ a, lang, className = "" }: { a: Item; lang: L; className?: string }) {
-  return a.category ? <Link href={`/${lang}/category/${slugOf(a.category, lang)}`} className={`kicker relative z-10 inline-block hover:underline ${className}`}>{loc(a.category.names, lang)}</Link> : null;
+  return a.category ? <Link href={hp(lang, `/category/${slugOf(a.category, lang)}`)} className={`kicker relative z-10 inline-block hover:underline ${className}`}>{loc(a.category.names, lang)}</Link> : null;
 }
 function Tags({ a, lang }: { a: Item; lang: L }) {
-  return a.tags.length > 0 ? <p className="relative z-10 mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">{a.tags.slice(0, 3).map((g) => <Link key={g.id} href={`/${lang}/tag/${slugOf(g, lang)}`} className="text-mute transition-colors hover:text-brand-ink">#{loc(g.names, lang)}</Link>)}</p> : null;
+  return a.tags.length > 0 ? <p className="relative z-10 mt-2.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">{a.tags.slice(0, 3).map((g) => <Link key={g.id} href={hp(lang, `/tag/${slugOf(g, lang)}`)} className="text-mute transition-colors hover:text-brand-ink">#{loc(g.names, lang)}</Link>)}</p> : null;
 }
 const Until = ({ a, lang }: { a: Item; lang: L }) => a.format === "ANNOUNCEMENT" && a.expiresAt ? <p className="mt-2 inline-flex w-fit rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-accent-ink">{T[lang].activeUntil} {fmtDay(a.expiresAt, lang)}</p> : null;
 
