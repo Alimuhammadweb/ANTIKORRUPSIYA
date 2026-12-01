@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "crypto";
-import type { Media, MediaKind } from "@prisma/client";
+import { Prisma, type Media, type MediaKind } from "@prisma/client";
 import { db } from "./db";
 import { mediaUrls } from "./blocks";
+import { cleanImage, type ImageMime } from "./image-clean";
 
 const MB = 1024 * 1024;
 // Files are stored in PostgreSQL and uploaded through the application, so the limits are deliberately modest.
@@ -49,30 +50,56 @@ export const cleanName = (s: string) => s.replace(/[\u0000-\u001f\\/]+/g, "").tr
 export const mediaPath = (publicId: string, ext: string) => `/api/media/${publicId}.${ext}`;
 
 export type Stored = { media: Media; reused: boolean };
-/** The one way a file enters the library: validate on the server (real type from the bytes, size limit), store the bytes in PostgreSQL next to their metadata. Identical bytes are stored once. */
+/** The one way a file enters the library: validate on the server (real type from the bytes, size limit), strip metadata from pictures, store the bytes in PostgreSQL next to their metadata. Identical (cleaned) bytes are stored once. `reused: true` means the row already existed and was NOT created by this call. */
 export async function storeBuffer(buf: Buffer, filename: string, userId?: number | null): Promise<Stored> {
   const mime = sniff(buf), t = mime ? ALLOWED[mime] : null;
   if (!mime || !t) throw new Error("unsupported_type");
   if (buf.length < 1) throw new Error("empty_file");
   if (buf.length > LIMIT[t.kind]) throw new Error("too_large");
-  const sha = createHash("sha256").update(buf).digest("hex");
+  let data = buf, dim = imageSize(buf, mime);
+  if (t.kind === "IMAGE") { // EXIF / GPS / device data never reaches the database: the stored picture is the cleaned one. Video and PDF are stored untouched.
+    const c = await cleanImage(buf, mime as ImageMime);
+    if (c.data.length > LIMIT.IMAGE) throw new Error("too_large");
+    data = c.data; dim = { width: c.width, height: c.height };
+  }
+  const sha = createHash("sha256").update(data).digest("hex");
   const dup = await db.media.findUnique({ where: { sha256: sha } }); if (dup) return { media: dup, reused: true };
-  const publicId = randomUUID(), dim = imageSize(buf, mime);
+  const publicId = randomUUID();
   try {
-    const media = await db.media.create({ data: { publicId, path: mediaPath(publicId, t.ext), kind: t.kind, mime, size: buf.length, width: dim?.width, height: dim?.height, sha256: sha, filename: cleanName(filename), uploadedById: userId ?? null, file: { create: { data: buf as unknown as Uint8Array<ArrayBuffer> } } } });
+    const media = await db.media.create({ data: { publicId, path: mediaPath(publicId, t.ext), kind: t.kind, mime, size: data.length, width: dim?.width, height: dim?.height, sha256: sha, filename: cleanName(filename), uploadedById: userId ?? null, file: { create: { data: data as unknown as Uint8Array<ArrayBuffer> } } } });
     return { media, reused: false };
   } catch (e) {
     if ((e as { code?: string }).code === "P2002") { const again = await db.media.findUnique({ where: { sha256: sha } }); if (again) return { media: again, reused: true }; } // concurrent upload of the same bytes
     throw e;
   }
 }
-/** Server-side store for a File (upload API, Telegram bot). */
-export async function storeFile(file: File, userId?: number): Promise<Media> {
+/** Server-side store for a File (upload API, Telegram bot), reporting whether the row was created now or already existed. */
+export async function storeFileDetailed(file: File, userId?: number): Promise<Stored> {
   const t = ALLOWED[file.type]; if (t && file.size > LIMIT[t.kind]) throw new Error("too_large"); // cheap early check before the bytes are read
-  return (await storeBuffer(Buffer.from(await file.arrayBuffer()), file.name, userId)).media;
+  return storeBuffer(Buffer.from(await file.arrayBuffer()), file.name, userId);
 }
+export async function storeFile(file: File, userId?: number): Promise<Media> { return (await storeFileDetailed(file, userId)).media; }
 /** Deleting the row also deletes the bytes (cascade). Callers check usageOf() first. */
 export async function removeMedia(m: Pick<Media, "id">) { await db.media.delete({ where: { id: m.id } }); }
+/**
+ * Rollback helper for a request that failed after storing files. `ids` must be ONLY the rows this request created (storeBuffer reported reused: false);
+ * a row that already existed is never passed in. Even so, each row is locked and checked again inside one transaction and is deleted only when nothing
+ * references it (cover, album, article body): a concurrent request that reused the same bytes keeps its file.
+ */
+export async function removeCreatedMedia(ids: number[]): Promise<{ removed: number[]; kept: number[] }> {
+  const uniq = [...new Set(ids)].filter((n) => Number.isInteger(n) && n > 0), removed: number[] = [], kept: number[] = [];
+  if (!uniq.length) return { removed, kept };
+  await db.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ id: number; path: string }[]>`SELECT "id", "path" FROM "Media" WHERE "id" IN (${Prisma.join(uniq)}) ORDER BY "id" FOR UPDATE`; // the lock waits for a reference that is being written right now
+    for (const m of rows) {
+      const album = await tx.articleImage.count({ where: { mediaId: m.id } }), cover = await tx.article.count({ where: { coverId: m.id } });
+      const body = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "Translation" WHERE strpos("blocks"::text, ${m.path}) > 0`;
+      if (album + cover + (body[0]?.n ?? 0) > 0) { kept.push(m.id); continue; }
+      await tx.media.delete({ where: { id: m.id } }); removed.push(m.id);
+    }
+  }, { timeout: 15_000 });
+  return { removed, kept };
+}
 
 export type Usage = { id: number; title: string; where: string; status: string }[];
 /** Everything that references this file: covers, albums and links inside article bodies. */

@@ -89,3 +89,9 @@ The whole frontend (public site **and** newsroom CMS) shares one design system; 
 - The public site opens in **Uzbek** (`/uz`) for every first-time visitor, whatever the browser language. The language selector changes the interface language and remembers the choice (cookie `site_lang`). Posts are shown in their original language when no real translation exists.
 - Posts can be deleted at any status (confirmation dialog first). The old "Telegram queue" admin page was removed; `/api/bot/posts` is unchanged for the bot.
 - Header banner: `public/brand/header-banner.webp` (top right of the desktop header).
+
+## Stage 1 security fixes (B1, B5, X1, X2)
+* **X1 – picture metadata.** Every JPEG/PNG/WebP is re-encoded with `sharp` before it is stored in PostgreSQL: EXIF/GPS/device data, XMP, IPTC and PNG text chunks are removed, orientation is applied to the pixels, the colour profile is kept. Video and PDF are stored untouched. Run `npm install` (adds `sharp`).
+  Old pictures: `npm run media:sanitize` is a **dry run**. To clean: `npm run media:sanitize -- --apply --backup-dir=./media-backup` (originals saved first; URLs and article links never change; nothing is deleted). Afterwards purge the CDN cache for `/api/media/*` (old URLs were cached as immutable).
+* **B1** the Telegram bot only removes files created by the failing request, and only if nothing references them. **B5** every new-article form has its own key (`formKey`), the title no longer decides anything. **X2** the "Publish" button follows `checkTransition` on the server. Logic: `src/lib/article-save.ts`.
+* **Tests:** `npm test` runs the unit tests. Database tests (B1, B5, X1, X2) run only when `TEST_DATABASE_URL` points to a throw-away PostgreSQL database with the migrations applied (never your real `DATABASE_URL`): `TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/antikorrupsiya_test npm test`

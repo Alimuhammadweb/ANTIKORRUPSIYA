@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { randomUUID } from "crypto";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { db } from "@/lib/db";
@@ -50,6 +51,7 @@ export default async function Edit({ params, searchParams }: { params: Promise<{
       {!editable ? <p className="rounded-xl border border-rule bg-band p-4 text-sm">{t("read_only_article")}</p> : (
         <form action={saveArticle} className="grid gap-5 lg:grid-cols-[1fr_20rem]">
           <input type="hidden" name="articleId" value={a?.id ?? 0} />
+          {!a && <input type="hidden" name="formKey" value={randomUUID()} />}{/* identifies this one new-article form, so a repeated submit cannot create a second article */}
           <div className="min-w-0 space-y-3">
             <Input name="title" required maxLength={300} defaultValue={tr?.title} placeholder={t("headline")} aria-label={t("headline")} className="h-12 text-xl font-extrabold" />
             <Editor key={a?.id ?? "new"} name="doc" initial={toDoc(tr?.blocks)} required />

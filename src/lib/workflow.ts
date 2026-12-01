@@ -35,5 +35,17 @@ export function checkTransition(u: Actor, a: A, to: Status): Check {
       return editor || jPub || (self && (a.status === "PENDING" || a.status === "REJECTED")) ? { ok: true } : no;
   }
 }
+/**
+ * What the "Publish" button of the article form may do, decided by the SAME edges and permissions as checkTransition (so the form cannot be a way around the workflow).
+ * A user who may publish publishes; everybody else submits for review. A live article just saves its edits (to: null). A new article starts from DRAFT.
+ * Archived and rejected articles cannot be published from the form: they have to go back through DRAFT / PENDING like everywhere else.
+ */
+export function resolvePublishIntent(u: Actor, a: A | null): { ok: true; to: Status | null } | { ok: false; code: string } {
+  if (a?.status === "PUBLISHED") return { ok: true, to: null };
+  const from: A = a ?? { status: "DRAFT", authorId: u.id };
+  const to: Status = can(u, "article.publish") || (!!u.canPublish && from.authorId === u.id) ? "PUBLISHED" : "PENDING";
+  const chk = checkTransition(u, from, to);
+  return chk.ok ? { ok: true, to } : chk;
+}
 /** Buttons offered in the UI: exactly the edges the server would accept. */
 export const allowedNext = (u: Actor, a: A): Status[] => EDGES[a.status].filter((to) => checkTransition(u, a, to).ok);

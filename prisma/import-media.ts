@@ -5,6 +5,7 @@
 import { PrismaClient } from "@prisma/client";
 import { createHash } from "crypto";
 import { ALLOWED, sniff, imageSize, mediaPath, LIMIT } from "../src/lib/media";
+import { cleanImage, type ImageMime } from "../src/lib/image-clean";
 
 const db = new PrismaClient();
 const SITE = (process.env.SITE_URL ?? "").replace(/\/$/, "");
@@ -21,15 +22,17 @@ async function main() {
       const buf = Buffer.from(await r.arrayBuffer()), mime = sniff(buf), t = mime ? ALLOWED[mime] : null;
       if (!mime || !t) throw new Error("unsupported content");
       if (buf.length > LIMIT[t.kind]) console.warn(`  #${m.id}: ${buf.length} bytes is above the current upload limit; imported anyway`);
-      const sha = createHash("sha256").update(buf).digest("hex"), dim = imageSize(buf, mime), path = mediaPath(m.publicId, t.ext);
+      let data: Buffer = buf, dim = imageSize(buf, mime);
+      if (t.kind === "IMAGE") { const c = await cleanImage(buf, mime as ImageMime); data = c.data; dim = { width: c.width, height: c.height }; } // imported pictures lose EXIF / GPS like every new upload
+      const sha = createHash("sha256").update(data).digest("hex"), path = mediaPath(m.publicId, t.ext);
       const clash = await db.media.findFirst({ where: { sha256: sha, NOT: { id: m.id } }, select: { id: true } });
       await db.$transaction(async (tx) => {
-        await tx.mediaFile.create({ data: { mediaId: m.id, data: buf } });
-        await tx.media.update({ where: { id: m.id }, data: { path, mime, kind: t.kind, size: buf.length, width: dim?.width, height: dim?.height, sha256: clash ? null : sha } });
+        await tx.mediaFile.create({ data: { mediaId: m.id, data: data as unknown as Uint8Array<ArrayBuffer> } });
+        await tx.media.update({ where: { id: m.id }, data: { path, mime, kind: t.kind, size: data.length, width: dim?.width, height: dim?.height, sha256: clash ? null : sha } });
         // article bodies embed the file URL: point them at the new one
         await tx.$executeRaw`UPDATE "Translation" SET "blocks" = replace("blocks"::text, ${m.path}, ${path})::jsonb WHERE strpos("blocks"::text, ${m.path}) > 0`;
       });
-      ok++; console.log(`  #${m.id} ${m.filename}: imported (${buf.length} bytes)`);
+      ok++; console.log(`  #${m.id} ${m.filename}: imported (${data.length} bytes)`);
     } catch (e) { failed++; console.error(`  #${m.id} ${m.filename}: FAILED - ${(e as Error).message}`); }
   }
   console.log(`done: ${ok} imported, ${failed} failed${failed ? " (failed files keep their old URL; re-run after fixing)" : ""}`);

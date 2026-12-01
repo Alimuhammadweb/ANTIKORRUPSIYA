@@ -9,7 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomUUID } from "crypto";
 import type { Media } from "@prisma/client";
 import { db } from "@/lib/db";
-import { storeFile, removeMedia } from "@/lib/media";
+import { storeFileDetailed, removeCreatedMedia } from "@/lib/media";
 import { botGate, telegramAdmin } from "@/lib/bot-auth";
 import { cleanDoc } from "@/lib/blocks";
 import { slugify } from "@/lib/slug";
@@ -47,8 +47,9 @@ export async function POST(req: NextRequest) {
   if (catKey && !cat) return NextResponse.json({ error: "unknown_category", message: `category "${catKey.slice(0, 80)}" does not exist or is not active` }, { status: 422 });
 
   const stored: Media[] = [];
+  const created: number[] = []; // ids of the rows THIS request created; files that already existed (reused) are never in here, so a failure can never delete them
   try {
-    for (const file of files) { const m = await storeFile(file); if (m.kind !== "IMAGE") throw new Error(`not an image: ${file.name}`); stored.push(m); }
+    for (const file of files) { const { media: m, reused } = await storeFileDetailed(file); if (!reused) created.push(m.id); if (m.kind !== "IMAGE") throw new Error(`not an image: ${file.name}`); stored.push(m); }
     const tags = await db.tag.findMany({ where: { key: { in: String(f.get("tags") ?? "").split(",").map((s) => s.trim()).filter(Boolean) } }, select: { id: true } });
     const cover = stored[Math.min(Math.max(Number(f.get("cover_index")) || 0, 0), Math.max(stored.length - 1, 0))];
     const blocks = cleanDoc({ type: "doc", content: text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).map((p) => ({ type: "paragraph", content: p.split("\n").flatMap((line, i) => [...(i ? [{ type: "hardBreak" }] : []), ...(line ? [{ type: "text", text: line }] : [])]) })) });
@@ -61,11 +62,11 @@ export async function POST(req: NextRequest) {
     await db.activity.create({ data: { userId: null, action: `Telegram post published by ${admin.id} (${stored.length} image(s))`, articleId: article.id } });
     return NextResponse.json({ ok: true, articleId: article.id, images: stored.length, status: article.status, published: true, title, ...view(slug) }, { status: 201 });
   } catch (e) {
+    // roll back ONLY the files this request created, and only if nothing references them (checked again under a row lock); files that already existed are never touched
+    await removeCreatedMedia(created).catch((err) => console.error("bot post: media cleanup failed", err));
     if ((e as { code?: string }).code === "P2002") { // concurrent retry of the same submission: the winner already created it
       const dup2 = await duplicateOf(key); if (dup2) return dup2;
     }
-    // roll back files only if nothing else (e.g. another submission with identical bytes) references them
-    await Promise.all(stored.map(async (m) => { const used = (await db.articleImage.count({ where: { mediaId: m.id } })) + (await db.article.count({ where: { coverId: m.id } })); if (!used) await removeMedia(m).catch(() => {}); }));
     return NextResponse.json({ error: (e as Error).message }, { status: 422 }); // never reported as processed
   }
 }
