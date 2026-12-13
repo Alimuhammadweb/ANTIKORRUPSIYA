@@ -51,3 +51,19 @@
 ## 6. Operating it (summary; details in README)
 1. Back up (Neon branch). 2. Set `DATABASE_URL` (pooled) and `CLOUDINARY_URL`. 3. `npm run db:status`, `npm run db:migrate`. 4. `npm run media:migrate` (dry run) -> `-- --apply` -> `-- --verify`. 5. Enable PDF delivery in Cloudinary. 6. Optionally, after a backup, `DROP TABLE "MediaFile"` yourself; nothing here drops it.
 Rollback: the migration is additive; the previous code still works against the new schema except for reading migrated media (its `path` is now a Cloudinary URL, which is just a normal https URL).
+
+---
+## Addendum (2026-12-13): production error `relation "HomeSection" / "EditorialSection" does not exist`
+**Cause.** The Neon database the deployed site uses did not have the migrations applied (Vercel's build does not run them). `HomeSection` comes from the very first migration, `EditorialSection` from the fourth, so the database is behind by at least one migration, probably more. The two errors in the log are only the first two queries that fail.
+
+**Inventory (from the code, not guessed).** `HomeSection` (id, kind, categoryId, enabled, sortOrder, count, manual), `HomePick` (id, sectionId, articleId, position), `EditorialSection` (id, key, kind, order, active, names, slugs, descriptions) and the join table `_ArticleToEditorialSection` (A, B) are used in 17 files / 50 query sites (home page, site layout, admin homepage + sections, article save, sitemap, search). Dependencies: `Category` (FK from HomeSection), `Article` (FK from HomePick and the join table), enums `HomeKind` and `SectionKind`; plus `Translation.status/publishedAt` and `Media.publicId/cloudinary*` which the same migrations added.
+
+**Delivered.**
+* `db/diagnostics/schema-check.sql`: one read-only SELECT, generated from the real migrations (`scripts/gen-schema-check.ts`): 23 tables, 148 columns, 42 enum values, 60 indexes, 47 constraints.
+* `db/migrations/20261213000000_repair_schema_idempotent.sql`: idempotent, additive catch-up to the final schema. Nothing dropped or rewritten.
+* `npm run db:migrate -- --adopt-unversioned` for databases that have tables but no migration history (the runner used to stop there, deliberately).
+* `db/optional/default-home-sections.sql`: optional 8 default home blocks, inserted only into an empty table.
+
+**Verified.** Four modelled database states, each: diagnostics -> repair twice -> diagnostics -> data comparison. (A) your log's state: 30 problems found, all fixed, existing rows byte-identical; (B) only the first migration applied (3-value `Lang`, no `status`): fixed, `Media.publicId` filled with distinct uuids, legacy `storageKey` kept; (C) fully migrated DB with real data: no-op; (D) empty DB: `pg_dump -s` identical to the five normal migrations. The failure itself was reproduced (HTTP 500 with both errors), then after `--adopt-unversioned` the app answered 200 on all pages with 0 errors. 104 tests pass (2 new), typecheck, lint and build pass.
+
+**Not verified:** your actual Neon database was not visible from here; run the diagnostics first and read what it reports. If it lists problems outside this inventory (e.g. a column of another type), the repair does not "fix" those (it only adds what is missing): it shows them as PROBLEM / WARNING for you to decide.

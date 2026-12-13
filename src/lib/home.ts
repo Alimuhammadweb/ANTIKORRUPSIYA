@@ -31,7 +31,12 @@ export async function loadHome(lang: L): Promise<HomeBlock[]> {
     SELECT s.*, c."id" AS cid, c."key" AS ckey, c."names" AS cnames, c."slugs" AS cslugs, c."active" AS cactive
     FROM "HomeSection" s LEFT JOIN "Category" c ON c."id" = s."categoryId" WHERE s."enabled" ORDER BY s."sortOrder" ASC, s."id" ASC`);
   const picks = rows.length ? await db.rows<{ sectionId: number; articleId: number }>(sql`SELECT "sectionId", "articleId" FROM "HomePick" WHERE "sectionId" = ANY(${sql.ints(rows.map((r) => r.id))}) ORDER BY "position" ASC, "id" ASC`) : [];
-  const sections = rows.map((r) => ({ ...r, category: r.cid ? { id: r.cid, key: r.ckey!, names: r.cnames, slugs: r.cslugs, active: !!r.cactive } : null, picks: picks.filter((p) => p.sectionId === r.id) }));
+  const configured = rows.map((r) => ({ ...r, category: r.cid ? { id: r.cid, key: r.ckey!, names: r.cnames, slugs: r.cslugs, active: !!r.cactive } : null, picks: picks.filter((p) => p.sectionId === r.id) }));
+  // A database whose "HomeSection" table has no rows AT ALL (never configured, or created fresh by a repair migration) must not give an empty homepage:
+  // the standard blocks are used in memory (negative ids, nothing is written). A table where the editors switched every block off is left as configured.
+  const hasAnyRow = configured.length > 0 || (await db.count(sql`SELECT count(*) FROM "HomeSection"`)) > 0;
+  const sections = hasAnyRow ? configured
+    : DEFAULT_SECTIONS.map((d, i) => ({ id: -(i + 1), kind: d.kind, categoryId: null, enabled: true, sortOrder: i, count: d.count, manual: false, category: null, picks: [] as { sectionId: number; articleId: number }[] }));
   const used: number[] = [], out: HomeBlock[] = [];
   for (const s of sections) {
     if (s.kind === "CATEGORY" && !s.category?.active) continue;

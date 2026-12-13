@@ -25,6 +25,14 @@ Checks: `npm run typecheck && npm run lint && npm test && npm run build`
 * Prefer Neon's direct connection for migrations: set `DATABASE_URL_UNPOOLED` (used by the migrate script only, when present).
 * `"updatedAt"` is now maintained by the code (Prisma did it implicitly). It changes when an article's content / status / labels change, **not** on page views or trending re-ordering (Prisma moved it on every write, which made every viewed article look "edited").
 
+## Troubleshooting: `relation "HomeSection" does not exist` (or `"EditorialSection"`, any table)
+Meaning: the database the site is connected to has not had the migrations applied (deploying to Vercel does **not** run them: run them yourself, from your computer, against the same Neon database).
+1. **See what is missing (read-only, changes nothing):** run `db/diagnostics/schema-check.sql` in the Neon SQL Editor, or `psql "$DATABASE_URL" -f db/diagnostics/schema-check.sql`. It returns one row per missing table / column / type / enum value / index / constraint, or `NO PROBLEMS FOUND`.
+2. **Create what is missing:** `npm run db:migrate` on a database that already has migration history; on a database that has tables but **no** history (nothing recorded which migrations ran) use `npm run db:migrate -- --adopt-unversioned`. That runs only `db/migrations/20261213000000_repair_schema_idempotent.sql`: every statement is `IF NOT EXISTS`-style, nothing is dropped or rewritten, the only values it writes are for columns it adds itself (`Media.publicId` uuid, `Translation.status` = PUBLISHED, as the original migrations did), and it can be run again at any time. You may also paste that file into the Neon SQL Editor.
+3. Run the diagnostics again: `NO PROBLEMS FOUND`.
+4. A new, empty `HomeSection` table means the home page has no blocks. Optional: `db/optional/default-home-sections.sql` adds the 8 default blocks, only if the table is empty. `EditorialSection` is filled with `npm run db:seed:nav` (creates the standard rubrics / sections that are missing, matched by key; existing ones are not changed) or from Admin -> Sections.
+5. `DATABASE_URL` should use `sslmode=verify-full` (the warning "SSL modes 'prefer', 'require' ... are treated as aliases for 'verify-full'" is harmless; this removes it and keeps the same behaviour).
+
 ## Deploy / move an existing production system to this version
 1. **Back up the database first** (Neon: create a branch or snapshot, or `pg_dump`). Nothing below deletes data, but you should be able to go back.
 2. Set the environment variables (`.env.example`): `DATABASE_URL` (pooled), `CLOUDINARY_URL`, `SITE_URL`, `BOT_API_SECRET`, `TELEGRAM_ADMIN_IDS`, `CRON_SECRET`.

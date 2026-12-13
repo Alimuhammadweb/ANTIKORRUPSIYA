@@ -8,6 +8,8 @@
 //  * A database that Prisma created (it has "_prisma_migrations") is ADOPTED: the migrations Prisma already applied are recorded as applied and are
 //    not run again; only the new ones run. Prisma's own bookkeeping table is left untouched.
 //  * A database that has application tables but no migration bookkeeping at all is NOT guessed at: the script stops and says so.
+//    The way forward is explicit: `npm run db:migrate -- --adopt-unversioned`. It runs ONLY the idempotent catch-up migration (…_repair_schema_idempotent.sql:
+//    creates what is missing, never drops or rewrites anything), then records the migrations up to it as applied. Run db/diagnostics/schema-check.sql first.
 //  * Use Neon's DIRECT (non-pooled) connection for migrations when you can: set DATABASE_URL_UNPOOLED (preferred over DATABASE_URL here).
 //    Locking uses pg_advisory_xact_lock inside the transaction, which is also correct through a pooler.
 import { createHash } from "crypto";
@@ -16,7 +18,8 @@ import path from "path";
 import pg from "pg";
 
 const DIR = path.join(process.cwd(), "db", "migrations");
-const STATUS_ONLY = process.argv.includes("--status");
+const STATUS_ONLY = process.argv.includes("--status"), ADOPT = process.argv.includes("--adopt-unversioned");
+const REPAIR = /_repair_schema_idempotent$/;
 const LOCK = 7_243_100; // arbitrary constant shared by every runner of this project
 
 const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
@@ -50,10 +53,12 @@ async function main() {
       const half = await c.query(`SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL`);
       if (half.rowCount) { console.error(`STOP: Prisma left unfinished migration(s): ${half.rows.map((x) => x.migration_name).join(", ")}. Resolve them first.`); process.exit(1); }
     }
-    if (!ledgerExists && !prisma && app) {
-      console.error('STOP: this database has application tables ("Article") but no migration history (neither "_prisma_migrations" nor "_schema_migrations").\nI will not guess which migrations it already has. Tell me which database this is, or create the history yourself.');
+    const unversioned = !ledgerExists && !prisma && app;
+    if (unversioned && !ADOPT) {
+      console.error('STOP: this database has application tables ("Article") but no migration history (neither "_prisma_migrations" nor "_schema_migrations").\nI will not guess which migrations it already has.\n  1. Look at what is missing (read-only): run db/diagnostics/schema-check.sql\n  2. Then, if this is the database you mean: npm run db:migrate -- --adopt-unversioned\n     (runs only the idempotent catch-up migration: creates what is missing, deletes and rewrites nothing).');
       process.exit(1);
     }
+    if (unversioned && STATUS_ONLY) console.log("note: no migration history; --adopt-unversioned would run only the idempotent catch-up migration and then record the history.");
 
     const pending = files.filter((f) => !applied.has(name(f)));
     console.log(`applied: ${[...applied].sort().join(", ") || "(none)"}`);
@@ -64,6 +69,23 @@ async function main() {
     await c.query(`CREATE TABLE IF NOT EXISTS "_schema_migrations" (name TEXT PRIMARY KEY, checksum TEXT, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), source TEXT NOT NULL DEFAULT 'sql')`);
     for (const n of adopt) await c.query(`INSERT INTO "_schema_migrations" (name, checksum, source) VALUES ($1, $2, 'prisma') ON CONFLICT DO NOTHING`, [n, sum(body(`${n}.sql`))]);
 
+    if (unversioned && ADOPT) {
+      const rf = files.find((x) => REPAIR.test(name(x)));
+      if (!rf) { console.error("STOP: no *_repair_schema_idempotent.sql file in db/migrations."); process.exit(1); }
+      await c.query("BEGIN");
+      try {
+        await c.query("SELECT pg_advisory_xact_lock($1)", [LOCK]);
+        await c.query(body(rf));                                                  // creates only what is missing
+        for (const f of files.filter((x) => name(x) <= name(rf))) await c.query(`INSERT INTO "_schema_migrations" (name, checksum, source) VALUES ($1, $2, 'adopted-after-repair') ON CONFLICT DO NOTHING`, [name(f), sum(body(f))]);
+        await c.query("COMMIT");
+        console.log(`  ${name(rf)}: applied; history recorded for ${files.filter((x) => name(x) <= name(rf)).length} migration(s)`);
+      } catch (e) {
+        await c.query("ROLLBACK").catch(() => {});
+        console.error(`  adoption FAILED, rolled back (${(e as Error).message}). The database is exactly as it was.`);
+        process.exit(1);
+      }
+      pending.splice(0, pending.length, ...pending.filter((x) => name(x) > name(rf)));
+    }
     for (const f of pending) {
       const n = name(f);
       await c.query("BEGIN");
