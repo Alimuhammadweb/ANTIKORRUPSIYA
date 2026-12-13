@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Category } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { loc } from "@/lib/i18n";
@@ -13,7 +14,7 @@ import { saveCategory, deleteCategory } from "./actions";
 
 export default async function Categories({ searchParams }: { searchParams: Promise<{ edit?: string; new?: string; e?: string; ok?: string }> }) {
   await requirePerm("taxonomy.manage"); const { t, lang } = await adminT(); const sp = await searchParams;
-  const rows = await db.category.findMany({ orderBy: [{ order: "asc" }, { id: "asc" }], include: { _count: { select: { articles: true } } } });
+  const rows = (await db.rows<Category & { n: number }>(sql`SELECT x.*, (SELECT count(*) FROM "Article" a WHERE a."categoryId" = x."id") AS n FROM "Category" x ORDER BY x."order" ASC, x."id" ASC`)).map(({ n, ...r }) => ({ ...r, _count: { articles: n } }));
   const cur = rows.find((r) => r.id === Number(sp.edit)), form = cur || sp.new;
   const j = (v: unknown) => (v ?? {}) as Record<string, string>;
   return (

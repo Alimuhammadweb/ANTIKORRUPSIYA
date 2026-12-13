@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowDown, ArrowLeft, ArrowUp, X } from "lucide-react";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import { loadProjects } from "@/lib/queries";
+import type { Article, ArticleProject } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -18,10 +21,15 @@ type SP = { e?: string; ok?: string; q?: string };
 const title = (trs: { lang: string; title: string }[]) => (trs.find((x) => x.lang === "uz") ?? trs[0])?.title;
 export default async function EditProject({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<SP> }) {
   const u = await requirePerm("article.editAny"); const { t } = await adminT(); const { id } = await params, sp = await searchParams;
-  const p = id === "new" ? null : await db.specialProject.findUnique({ where: { id: Number(id) || 0 }, include: { cover: true, translations: true, articles: { orderBy: [{ position: "asc" }, { articleId: "asc" }], include: { article: { include: { translations: { select: { lang: true, title: true } } } } } } } });
+  const p = id === "new" ? null : await (async () => {
+    const base = (await loadProjects(sql`p."id" = ${Number(id) || 0}`))[0]; if (!base) return null;
+    const links = await db.rows<ArticleProject>(sql`SELECT * FROM "ArticleProject" WHERE "projectId" = ${base.id} ORDER BY "position" ASC, "articleId" ASC`);
+    const arts = await slimTranslations(links.length ? await db.rows<Article>(sql`SELECT * FROM "Article" WHERE "id" = ANY(${sql.ints(links.map((l) => l.articleId))})`) : []);
+    return { ...base, articles: links.flatMap((l) => { const a = arts.find((x) => x.id === l.articleId); return a ? [{ ...l, article: a }] : []; }) };
+  })();
   if (id !== "new" && !p) notFound();
   const q = (sp.q ?? "").trim().slice(0, 100), have = new Set(p?.articles.map((x) => x.articleId));
-  const found = p && q ? (await db.article.findMany({ where: { translations: { some: { title: { contains: q, mode: "insensitive" } } } }, orderBy: { id: "desc" }, take: 20, include: { translations: { select: { lang: true, title: true } } } })).filter((a) => !have.has(a.id)).slice(0, 8) : [];
+  const found = p && q ? (await slimTranslations(await db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."title" ILIKE ${sql.contains(q)}) ORDER BY a."id" DESC LIMIT 20`))).filter((a) => !have.has(a.id)).slice(0, 8) : [];
   const m = p?.cover, dto = m && { id: m.id, path: m.path, kind: m.kind, mime: m.mime, size: m.size, filename: m.filename, alt: m.alt, caption: m.caption, credit: m.credit };
   return (
     <div className="max-w-5xl space-y-5">

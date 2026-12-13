@@ -1,7 +1,8 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from "crypto";
-import { db } from "./db";
+import { db, sql } from "./db";
+import type { User } from "./types";
 import { can, type Perm, type Role } from "./permissions";
 export { hashPassword } from "./auth-hash";
 
@@ -13,26 +14,27 @@ export const verifyPassword = (pw: string, stored: string) => {
 };
 const DUMMY = `${"0".repeat(32)}:${"0".repeat(128)}`; // constant-ish work when the email is unknown
 export async function startSession(email: string, password: string) {
-  const u = await db.user.findUnique({ where: { email: email.toLowerCase().trim() } });
+  const u = await db.maybe<User>(sql`SELECT * FROM "User" WHERE "email" = ${email.toLowerCase().trim()}`);
   const ok = verifyPassword(password, u?.passwordHash ?? DUMMY);
   if (!u || !u.active || !ok) return false;
   const token = randomBytes(32).toString("hex");
-  await db.session.create({ data: { tokenHash: sha(token), userId: u.id, expiresAt: new Date(Date.now() + 7 * 864e5) } });
-  await db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } }); // housekeeping
+  await db.exec(sql`INSERT INTO "Session" ("tokenHash", "userId", "expiresAt") VALUES (${sha(token)}, ${u.id}, ${new Date(Date.now() + 7 * 864e5)})`);
+  await db.exec(sql`DELETE FROM "Session" WHERE "expiresAt" < ${new Date()}`); // housekeeping
   (await cookies()).set("session", token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 7 * 86400 });
   return true;
 }
 export async function endSession() {
   const c = await cookies(); const t = c.get("session")?.value;
-  if (t) await db.session.deleteMany({ where: { tokenHash: sha(t) } });
+  if (t) await db.exec(sql`DELETE FROM "Session" WHERE "tokenHash" = ${sha(t)}`);
   c.delete("session");
 }
 export async function currentUser() {
   const t = (await cookies()).get("session")?.value; if (!t) return null;
-  const s = await db.session.findUnique({ where: { tokenHash: sha(t) }, include: { user: true } });
-  return s && s.expiresAt > new Date() && s.user.active ? s.user : null;
+  const s = await db.maybe<User & { expiresAt: Date }>(sql`SELECT u.*, s."expiresAt" FROM "Session" s JOIN "User" u ON u."id" = s."userId" WHERE s."tokenHash" = ${sha(t)}`);
+  if (!s || s.expiresAt <= new Date() || !s.active) return null;
+  const user: Partial<typeof s> = { ...s }; delete user.expiresAt; return user as User; // never hand the session expiry on as part of the user
 }
-export type Staff = NonNullable<Awaited<ReturnType<typeof currentUser>>>;
+export type Staff = User;
 /** Server-side gate for pages and server actions. Not signed in: redirect to login. Signed in without the permission: throws. */
 export async function requirePerm(p?: Perm): Promise<Staff> {
   const u = await currentUser();

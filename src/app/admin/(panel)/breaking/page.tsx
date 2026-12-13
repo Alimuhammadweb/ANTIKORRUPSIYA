@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import type { Article, BreakingNews } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { fmtDateTime, type L } from "@/lib/i18n";
@@ -13,8 +15,8 @@ import { saveBreaking, toggleBreaking, deleteBreaking } from "./actions";
 
 export default async function Breaking({ searchParams }: { searchParams: Promise<{ edit?: string; e?: string; ok?: string }> }) {
   await requirePerm("breaking.manage"); const { t, lang } = await adminT(); const sp = await searchParams, now = new Date();
-  const [rows, arts] = await Promise.all([db.breakingNews.findMany({ orderBy: [{ lang: "asc" }, { sortOrder: "asc" }, { startsAt: "desc" }], include: { article: { select: { translations: { select: { title: true, lang: true } } } } } }),
-    db.article.findMany({ where: { status: "PUBLISHED" }, orderBy: { publishedAt: "desc" }, take: 60, include: { translations: { select: { title: true, lang: true } } } })]);
+  const [rows, arts] = await Promise.all([db.rows<BreakingNews>(sql`SELECT * FROM "BreakingNews" ORDER BY "lang" ASC, "sortOrder" ASC, "startsAt" DESC, "id"`),
+    db.rows<Article>(sql`SELECT * FROM "Article" WHERE "status" = 'PUBLISHED' ORDER BY "publishedAt" DESC, "id" DESC LIMIT 60`).then((r) => slimTranslations(r))]);
   const cur = rows.find((r) => r.id === Number(sp.edit));
   const live = (r: (typeof rows)[number]) => r.active && r.startsAt <= now && (!r.endsAt || r.endsAt > now);
   return (

@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { notFound } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Category } from "@/lib/types";
 import { isLang, T, loc } from "@/lib/i18n";
-import { slugOf, base } from "@/lib/queries";
+import { slugOf, base, F } from "@/lib/queries";
 import { rubricsFirst } from "@/lib/rubrics";
 import { PageHeader } from "@/components/listing";
 import { alternatesFor } from "@/lib/seo";
@@ -14,8 +15,8 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata({ params }: { params: Promise<{ lang: string }> }): Promise<Metadata> { const { lang } = await params; return isLang(lang) ? { title: `${T[lang].categories} — ANTIKORRUPSIYA`, alternates: alternatesFor(lang, "/categories") } : {}; }
 export default async function Categories({ params }: { params: Promise<{ lang: string }> }) {
   const { lang } = await params; if (!isLang(lang)) notFound();
-  const cats = rubricsFirst(await db.category.findMany({ where: { active: true }, orderBy: { order: "asc" } }));
-  const counts = await Promise.all(cats.map((c) => db.article.count({ where: base(lang, { categoryId: c.id }) })));
+  const cats = rubricsFirst(await db.rows<Category>(sql`SELECT * FROM "Category" WHERE "active" ORDER BY "order" ASC, "id" ASC`));
+  const counts = await Promise.all(cats.map((c) => db.count(sql`SELECT count(*) FROM "Article" a WHERE ${base(lang, F.category(c.id))}`)));
   return (
     <main><PageHeader kicker="ANTIKORRUPSIYA" title={T[lang].categories} sub={T[lang].categoriesIntro} />
       <ul className="wrap grid gap-5 py-10 sm:grid-cols-2 md:py-14 lg:grid-cols-3">{cats.map((c, i) => (

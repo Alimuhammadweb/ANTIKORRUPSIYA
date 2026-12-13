@@ -1,4 +1,5 @@
-import type { PrismaClient } from "@prisma/client";
+import { sql, type Db } from "./db";
+import type { Category, EditorialSection } from "./types";
 import { LANGS, type L } from "./locales";
 import { RUBRICS, SECTIONS, fullNames, fullSlugs } from "./rubrics";
 
@@ -13,24 +14,24 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 export type SeedReport = { categoriesCreated: string[]; categoriesUpdated: string[]; sectionsCreated: string[]; sectionsUpdated: string[]; slugSkipped: string[] };
 
 /** Idempotent: creates the 15 rubrics and the 5 editorial sections by their unique `key`; existing rows are only completed, never overwritten, deactivated or deleted. */
-export async function seedNavigation(db: PrismaClient): Promise<SeedReport> {
+export async function seedNavigation(db: Db): Promise<SeedReport> {
   const rep: SeedReport = { categoriesCreated: [], categoriesUpdated: [], sectionsCreated: [], sectionsUpdated: [], slugSkipped: [] };
   const baseOrder = 100; // new rubrics sort after any older categories in the admin lists; the public menu uses the editors' order from rubrics.ts
-  const catRows = await db.category.findMany({ select: { key: true, slugs: true } });
+  const catRows = await db.rows<Pick<Category, "key" | "slugs">>(sql`SELECT "key", "slugs" FROM "Category"`);
   const taken = (key: string, l: L, slug: string) => catRows.some((c) => c.key !== key && (((c.slugs as Loc | null)?.[l]) ?? c.key) === slug);
   for (const [i, r] of RUBRICS.entries()) {
-    const names = fullNames(r.names), slugs = fullSlugs(names), cur = await db.category.findUnique({ where: { key: r.key } });
+    const names = fullNames(r.names), slugs = fullSlugs(names), cur = await db.maybe<Category>(sql`SELECT * FROM "Category" WHERE "key" = ${r.key}`);
     // a slug already used by a different category in the same language is never reused (it would make one of the two pages unreachable)
     for (const l of LANGS) if (taken(r.key, l, slugs[l])) { rep.slugSkipped.push(`${r.key}:${l}`); slugs[l] = `${slugs[l]}-${r.key}`; }
-    if (!cur) { await db.category.create({ data: { key: r.key, order: baseOrder + i, active: true, names, slugs, descriptions: {} } }); rep.categoriesCreated.push(r.key); continue; }
+    if (!cur) { await db.exec(sql`INSERT INTO "Category" ("key", "order", "active", "names", "slugs", "descriptions") VALUES (${r.key}, ${baseOrder + i}, TRUE, ${sql.json(names)}, ${sql.json(slugs)}, '{}'::jsonb)`); rep.categoriesCreated.push(r.key); continue; }
     const n2 = fillMissing(cur.names, names), s2 = fillMissing(cur.slugs, slugs);
-    if (!same(n2, cur.names) || !same(s2, cur.slugs)) { await db.category.update({ where: { key: r.key }, data: { names: n2, slugs: s2 } }); rep.categoriesUpdated.push(r.key); }
+    if (!same(n2, cur.names) || !same(s2, cur.slugs)) { await db.exec(sql`UPDATE "Category" SET "names" = ${sql.json(n2)}, "slugs" = ${sql.json(s2)} WHERE "key" = ${r.key}`); rep.categoriesUpdated.push(r.key); }
   }
   for (const [i, s] of SECTIONS.entries()) {
-    const names = fullNames(s.names), slugs = fullSlugs(names), cur = await db.editorialSection.findUnique({ where: { key: s.key } });
-    if (!cur) { await db.editorialSection.create({ data: { key: s.key, kind: "EDITORIAL", order: i + 1, active: true, names, slugs, descriptions: {} } }); rep.sectionsCreated.push(s.key); continue; }
+    const names = fullNames(s.names), slugs = fullSlugs(names), cur = await db.maybe<EditorialSection>(sql`SELECT * FROM "EditorialSection" WHERE "key" = ${s.key}`);
+    if (!cur) { await db.exec(sql`INSERT INTO "EditorialSection" ("key", "kind", "order", "active", "names", "slugs", "descriptions") VALUES (${s.key}, 'EDITORIAL', ${i + 1}, TRUE, ${sql.json(names)}, ${sql.json(slugs)}, '{}'::jsonb)`); rep.sectionsCreated.push(s.key); continue; }
     const n2 = fillMissing(cur.names, names), s2 = fillMissing(cur.slugs, slugs);
-    if (!same(n2, cur.names) || !same(s2, cur.slugs)) { await db.editorialSection.update({ where: { key: s.key }, data: { names: n2, slugs: s2 } }); rep.sectionsUpdated.push(s.key); }
+    if (!same(n2, cur.names) || !same(s2, cur.slugs)) { await db.exec(sql`UPDATE "EditorialSection" SET "names" = ${sql.json(n2)}, "slugs" = ${sql.json(s2)} WHERE "key" = ${s.key}`); rep.sectionsUpdated.push(s.key); }
   }
   return rep;
 }

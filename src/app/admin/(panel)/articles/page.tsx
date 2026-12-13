@@ -1,7 +1,8 @@
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
 import { ExternalLink } from "lucide-react";
-import { db } from "@/lib/db";
+import { db, sql, type Sql } from "@/lib/db";
+import { categoriesByIds, authorNames, slimTranslations } from "@/lib/rel";
+import type { Article, Category, EditorialSection } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -26,14 +27,20 @@ export default async function Articles({ searchParams }: { searchParams: Promise
   const page = Math.max(1, Number(sp.page) || 1), q = (sp.q ?? "").trim().slice(0, 100), status = STATUSES.includes(sp.status as Status) ? (sp.status as Status) : undefined;
   // filters: language (+ state of that language's version, or "missing"), category (rubric), editorial section, status, search
   const fl = isLang(sp.lang ?? "") ? (sp.lang as L) : undefined, ftr = sp.tr === "missing" || isTrStatus(sp.tr) ? sp.tr : undefined, cat = Number(sp.cat) || undefined, sec = Number(sp.sec) || undefined;
-  const and: Prisma.ArticleWhereInput[] = [];
-  if (q) and.push({ translations: { some: { OR: [{ title: { contains: q, mode: "insensitive" } }, { slug: { contains: q, mode: "insensitive" } }] } } });
-  if (fl && ftr === "missing") and.push({ translations: { none: { lang: fl } } }); else if (fl) and.push({ translations: { some: { lang: fl, ...(isTrStatus(ftr) ? { status: ftr } : {}) } } });
-  const where: Prisma.ArticleWhereInput = { ...(can(u, "article.editAny") ? {} : { authorId: u.id }), ...(status ? { status } : {}), ...(cat ? { categoryId: cat } : {}), ...(sec ? { sections: { some: { id: sec } } } : {}), ...(and.length ? { AND: and } : {}) };
-  const [cats, secs] = await Promise.all([db.category.findMany({ orderBy: { order: "asc" } }), db.editorialSection.findMany({ orderBy: { order: "asc" } })]);
+  const and: Sql[] = [], like = sql.contains(q);
+  if (q) and.push(sql`EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND (t."title" ILIKE ${like} OR t."slug" ILIKE ${like}))`);
+  if (fl && ftr === "missing") and.push(sql`NOT EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."lang" = ${fl})`);
+  else if (fl) and.push(sql`EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."lang" = ${fl} ${isTrStatus(ftr) ? sql`AND t."status" = ${ftr}` : sql``})`);
+  const where = sql.and([can(u, "article.editAny") ? null : sql`a."authorId" = ${u.id}`, status ? sql`a."status" = ${status}` : null, cat ? sql`a."categoryId" = ${cat}` : null,
+    sec ? sql`EXISTS (SELECT 1 FROM "_ArticleToEditorialSection" j WHERE j."A" = a."id" AND j."B" = ${sec})` : null, ...and]);
+  const [cats, secs] = await Promise.all([db.rows<Category>(sql`SELECT * FROM "Category" ORDER BY "order" ASC, "id" ASC`), db.rows<EditorialSection>(sql`SELECT * FROM "EditorialSection" ORDER BY "order" ASC, "id" ASC`)]);
   const [rows, total] = await Promise.all([
-    db.article.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * PER, take: PER, include: { translations: { select: { lang: true, title: true, slug: true, status: true } }, category: true, author: { select: { name: true } }, submission: { select: { id: true } } } }),
-    db.article.count({ where }),
+    (async () => {
+      const arts = await db.rows<Article & { tg: number | null }>(sql`SELECT a.*, (SELECT s."id" FROM "TelegramSubmission" s WHERE s."articleId" = a."id") AS tg FROM "Article" a WHERE ${where} ORDER BY a."createdAt" DESC, a."id" DESC LIMIT ${PER} OFFSET ${(page - 1) * PER}`);
+      const [withTr, cs, au] = await Promise.all([slimTranslations(arts), categoriesByIds(arts.map((x) => x.categoryId)), authorNames(arts.map((x) => x.authorId))]);
+      return withTr.map((x) => ({ ...x, category: x.categoryId ? cs.get(x.categoryId) ?? null : null, author: x.authorId ? au.get(x.authorId) ?? null : null, submission: x.tg ? { id: x.tg } : null }));
+    })(),
+    db.count(sql`SELECT count(*) FROM "Article" a WHERE ${where}`),
   ]);
   const keep = { ...(q ? { q } : {}), ...(fl ? { lang: fl } : {}), ...(ftr ? { tr: ftr } : {}), ...(cat ? { cat: String(cat) } : {}), ...(sec ? { sec: String(sec) } : {}) };
   const tab = (s: string) => `/admin/articles?${new URLSearchParams({ ...keep, ...(s ? { status: s } : {}) })}`;

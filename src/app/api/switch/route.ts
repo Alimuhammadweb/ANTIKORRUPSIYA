@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Translation, SpecialProjectTranslation } from "@/lib/types";
 import { isLang, hp, splitPath } from "@/lib/locales";
 import { dec } from "@/lib/slug";
 import { findCategory, findTag, findSection, slugOf } from "@/lib/queries";
@@ -18,16 +19,16 @@ export async function GET(req: NextRequest) {
   const [from, inner] = splitPath((q.get("path") ?? "/").split("?")[0]), [, kind, raw] = inner.split("/"), slug = raw ? dec(raw) : "";
   if (kind === "article" && slug) {
     // the slug may belong to another language than the interface one (an article shown under a language it was not translated into)
-    const cur = (await db.translation.findUnique({ where: { lang_slug: { lang: from, slug } }, include: { article: true } })) ?? (await db.translation.findFirst({ where: { slug }, include: { article: true } }));
+    const cur = (await db.maybe<Translation>(sql`SELECT * FROM "Translation" WHERE "lang" = ${from} AND "slug" = ${slug}`)) ?? (await db.maybe<Translation>(sql`SELECT * FROM "Translation" WHERE "slug" = ${slug} ORDER BY "id" LIMIT 1`));
     if (!cur) return go(hp(to));
-    const target = await db.translation.findUnique({ where: { articleId_lang: { articleId: cur.articleId, lang: to } }, include: { article: true } });
-    if (target && target.status === "PUBLISHED" && isVisible(target.article)) return go(hp(to, `/article/${encodeURIComponent(target.slug)}`));
+    const target = await db.maybe<Translation & { astatus: string; apublishedAt: Date | null }>(sql`SELECT t.*, a."status"::text AS astatus, a."publishedAt" AS "apublishedAt" FROM "Translation" t JOIN "Article" a ON a."id" = t."articleId" WHERE t."articleId" = ${cur.articleId} AND t."lang" = ${to}`);
+    if (target && target.status === "PUBLISHED" && isVisible({ status: target.astatus, publishedAt: target.apublishedAt })) return go(hp(to, `/article/${encodeURIComponent(target.slug)}`));
     return go(hp(to, `/article/${encodeURIComponent(cur.slug)}`)); // no published translation: the SAME article, shown in its original language (never another article)
   }
   if (kind === "project" && slug) {
-    const cur = (await db.specialProjectTranslation.findUnique({ where: { lang_slug: { lang: from, slug } } })) ?? (await db.specialProjectTranslation.findFirst({ where: { slug } }));
+    const cur = (await db.maybe<SpecialProjectTranslation>(sql`SELECT * FROM "SpecialProjectTranslation" WHERE "lang" = ${from} AND "slug" = ${slug}`)) ?? (await db.maybe<SpecialProjectTranslation>(sql`SELECT * FROM "SpecialProjectTranslation" WHERE "slug" = ${slug} ORDER BY "id" LIMIT 1`));
     if (!cur) return go(hp(to, "/projects"));
-    const target = await db.specialProjectTranslation.findUnique({ where: { projectId_lang: { projectId: cur.projectId, lang: to } } });
+    const target = await db.maybe<SpecialProjectTranslation>(sql`SELECT * FROM "SpecialProjectTranslation" WHERE "projectId" = ${cur.projectId} AND "lang" = ${to}`);
     return go(hp(to, `/project/${encodeURIComponent((target ?? cur).slug)}`)); // no version in that language: the same project, flagged as shown in its available language
   }
   if ((kind === "category" || kind === "tag" || kind === "section") && slug) {

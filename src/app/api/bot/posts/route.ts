@@ -7,8 +7,8 @@
 // Success: { ok: true, articleId, status: "PUBLISHED", published: true, title, url, path, images, duplicate? }  (201 new, 200 with duplicate: true for a repeat)
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, randomUUID } from "crypto";
-import type { Media } from "@prisma/client";
-import { db } from "@/lib/db";
+import { db, sql, isUnique } from "@/lib/db";
+import type { Media } from "@/lib/types";
 import { storeFileDetailed, removeCreatedMedia } from "@/lib/media";
 import { botGate, telegramAdmin } from "@/lib/bot-auth";
 import { cleanDoc } from "@/lib/blocks";
@@ -20,10 +20,10 @@ const MAX_IMAGES = 10;
 const view = (slug: string) => ({ path: `/article/${slug}`, url: `${SITE_URL}/article/${slug}` });
 /** Response for a submission that already exists: the same article with its real current status and link. */
 async function duplicateOf(key: string) {
-  const dup = await db.telegramSubmission.findUnique({ where: { idempotencyKey: key }, select: { articleId: true, article: { select: { status: true, translations: { where: { lang: "uz" }, select: { title: true, slug: true }, take: 1 } } } } });
+  const dup = await db.maybe<{ articleId: number; status: string }>(sql`SELECT s."articleId", a."status"::text AS status FROM "TelegramSubmission" s JOIN "Article" a ON a."id" = s."articleId" WHERE s."idempotencyKey" = ${key}`);
   if (!dup) return null;
-  const tr = dup.article.translations[0];
-  return NextResponse.json({ ok: true, articleId: dup.articleId, duplicate: true, status: dup.article.status, published: dup.article.status === "PUBLISHED", title: tr?.title ?? "", ...(tr ? view(tr.slug) : {}) });
+  const tr = await db.maybe<{ title: string; slug: string }>(sql`SELECT "title", "slug" FROM "Translation" WHERE "articleId" = ${dup.articleId} AND "lang" = 'uz' LIMIT 1`);
+  return NextResponse.json({ ok: true, articleId: dup.articleId, duplicate: true, status: dup.status, published: dup.status === "PUBLISHED", title: tr?.title ?? "", ...(tr ? view(tr.slug) : {}) });
 }
 export async function POST(req: NextRequest) {
   const denied = await botGate(req); if (denied) return denied;
@@ -44,28 +44,33 @@ export async function POST(req: NextRequest) {
 
   // Validate the category BEFORE any file is stored: a typo must never silently create an uncategorised article.
   const catKey = String(f.get("category") ?? "").trim();
-  const cat = catKey ? await db.category.findFirst({ where: { key: catKey, active: true } }) : null;
+  const cat = catKey ? await db.maybe<{ id: number }>(sql`SELECT "id" FROM "Category" WHERE "key" = ${catKey} AND "active" LIMIT 1`) : null;
   if (catKey && !cat) return NextResponse.json({ error: "unknown_category", message: `category "${catKey.slice(0, 80)}" does not exist or is not active` }, { status: 422 });
 
   const stored: Media[] = [];
   const created: number[] = []; // ids of the rows THIS request created; files that already existed (reused) are never in here, so a failure can never delete them
   try {
     for (const file of files) { const { media: m, reused } = await storeFileDetailed(file); if (!reused) created.push(m.id); if (m.kind !== "IMAGE") throw new Error(`not an image: ${file.name}`); stored.push(m); }
-    const tags = await db.tag.findMany({ where: { key: { in: String(f.get("tags") ?? "").split(",").map((s) => s.trim()).filter(Boolean) } }, select: { id: true } });
+    const tags = await db.rows<{ id: number }>(sql`SELECT "id" FROM "Tag" WHERE "key" = ANY(${sql.texts(String(f.get("tags") ?? "").split(",").map((s) => s.trim()).filter(Boolean))})`);
     const cover = stored[Math.min(Math.max(Number(f.get("cover_index")) || 0, 0), Math.max(stored.length - 1, 0))];
     const blocks = cleanDoc({ type: "doc", content: text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).map((p) => ({ type: "paragraph", content: p.split("\n").flatMap((line, i) => [...(i ? [{ type: "hardBreak" }] : []), ...(line ? [{ type: "text", text: line }] : [])]) })) });
     const slug = `${slugify(title) || "post"}-${randomUUID().slice(0, 6)}`;
-    const article = await db.article.create({ data: {
-      format: stored.length > 1 ? "PHOTO_NEWS" : "NEWS", status: "PUBLISHED", publishedAt: new Date(), categoryId: cat?.id, coverId: cover?.id, tags: { connect: tags },
-      images: { create: stored.map((m, i) => ({ mediaId: m.id, position: i })) },
-      translations: { create: { lang: "uz", title, slug, description: text.replace(/\s+/g, " ").slice(0, 200), blocks: blocks as object } },
-      submission: { create: { idempotencyKey: key, originalText: text, mediaGroupId: group, telegramUserId: admin.id, status: "PUBLISHED" } } } });
-    await db.activity.create({ data: { userId: null, action: `Telegram post published by ${admin.id} (${stored.length} image(s))`, articleId: article.id } });
+    const now = new Date(), format = stored.length > 1 ? "PHOTO_NEWS" : "NEWS";
+    // ONE transaction: the article, its language version, album, tags, Telegram marker and log entry all exist, or none of them does.
+    const article = await db.tx(async (tx) => {
+      const a = await tx.one<{ id: number; status: string }>(sql`INSERT INTO "Article" ("format", "status", "publishedAt", "categoryId", "coverId", "updatedAt") VALUES (${format}, 'PUBLISHED', ${now}, ${cat?.id ?? null}, ${cover?.id ?? null}, ${now}) RETURNING "id", "status"::text AS status`);
+      if (tags.length) await tx.exec(sql`INSERT INTO "_ArticleToTag" ("A", "B") SELECT ${a.id}, unnest(${sql.ints(tags.map((t) => t.id))}) ON CONFLICT DO NOTHING`);
+      if (stored.length) await tx.exec(sql`INSERT INTO "ArticleImage" ("articleId", "mediaId", "position") SELECT ${a.id}, m, p - 1 FROM unnest(${sql.ints(stored.map((m) => m.id))}) WITH ORDINALITY AS t(m, p)`);
+      await tx.exec(sql`INSERT INTO "Translation" ("articleId", "lang", "slug", "title", "description", "blocks") VALUES (${a.id}, 'uz', ${slug}, ${title}, ${text.replace(/\s+/g, " ").slice(0, 200)}, ${sql.json(blocks)})`);
+      await tx.exec(sql`INSERT INTO "TelegramSubmission" ("idempotencyKey", "articleId", "originalText", "mediaGroupId", "telegramUserId", "status") VALUES (${key}, ${a.id}, ${text}, ${group}, ${admin.id}, 'PUBLISHED')`);
+      await tx.exec(sql`INSERT INTO "Activity" ("userId", "action", "articleId") VALUES (NULL, ${`Telegram post published by ${admin.id} (${stored.length} image(s))`}, ${a.id})`);
+      return a;
+    });
     return NextResponse.json({ ok: true, articleId: article.id, images: stored.length, status: article.status, published: true, title, ...view(slug) }, { status: 201 });
   } catch (e) {
     // roll back ONLY the files this request created, and only if nothing references them (checked again under a row lock); files that already existed are never touched
     await removeCreatedMedia(created).catch((err) => console.error("bot post: media cleanup failed", err));
-    if ((e as { code?: string }).code === "P2002") { // concurrent retry of the same submission: the winner already created it
+    if (isUnique(e)) { // concurrent retry of the same submission: the winner already created it
       const dup2 = await duplicateOf(key); if (dup2) return dup2;
     }
     return NextResponse.json({ error: (e as Error).message }, { status: 422 }); // never reported as processed

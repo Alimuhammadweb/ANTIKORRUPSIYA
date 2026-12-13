@@ -1,6 +1,7 @@
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import type { Activity, Article } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -13,19 +14,19 @@ import { fmtDateTime, type L } from "@/lib/i18n";
 
 export default async function Dashboard() {
   const u = await requirePerm(); const { t, lang } = await adminT();
-  const scope: Prisma.ArticleWhereInput = can(u, "article.editAny") ? {} : { authorId: u.id }; // journalists see their own numbers
+  const scope = can(u, "article.editAny") ? sql`TRUE` : sql`a."authorId" = ${u.id}`; // journalists see their own numbers
   const wide = can(u, "article.editAny"), range = parseRange(undefined, undefined, 30);
   const [total, published, drafts, pending, scheduled, views, top, recent, log, daily] = await Promise.all([
-    db.article.count({ where: scope }), db.article.count({ where: { ...scope, status: "PUBLISHED" } }), db.article.count({ where: { ...scope, status: "DRAFT" } }),
-    db.article.count({ where: { ...scope, status: "PENDING" } }), db.article.count({ where: { ...scope, status: "SCHEDULED" } }),
-    db.article.aggregate({ where: scope, _sum: { views: true } }),
-    db.article.findMany({ where: { ...scope, status: "PUBLISHED" }, orderBy: { views: "desc" }, take: 5, include: { translations: { take: 1, orderBy: { lang: "desc" } } } }),
-    db.article.findMany({ where: scope, orderBy: { createdAt: "desc" }, take: 5, include: { translations: { take: 1, orderBy: { lang: "desc" } } } }),
-    db.activity.findMany({ where: wide ? {} : { userId: u.id }, orderBy: { createdAt: "desc" }, take: 8, include: { user: true } }),
+    db.count(sql`SELECT count(*) FROM "Article" a WHERE ${scope}`), db.count(sql`SELECT count(*) FROM "Article" a WHERE ${scope} AND a."status" = 'PUBLISHED'`), db.count(sql`SELECT count(*) FROM "Article" a WHERE ${scope} AND a."status" = 'DRAFT'`),
+    db.count(sql`SELECT count(*) FROM "Article" a WHERE ${scope} AND a."status" = 'PENDING'`), db.count(sql`SELECT count(*) FROM "Article" a WHERE ${scope} AND a."status" = 'SCHEDULED'`),
+    db.one<{ views: number }>(sql`SELECT COALESCE(SUM(a."views"), 0) AS views FROM "Article" a WHERE ${scope}`),
+    db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE ${scope} AND a."status" = 'PUBLISHED' ORDER BY a."views" DESC, a."id" DESC LIMIT 5`).then((r) => slimTranslations(r, { take: 1, orderBy: sql`"lang" DESC, "id"` })),
+    db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE ${scope} ORDER BY a."createdAt" DESC, a."id" DESC LIMIT 5`).then((r) => slimTranslations(r, { take: 1, orderBy: sql`"lang" DESC, "id"` })),
+    db.rows<Activity & { userName: string | null }>(sql`SELECT l.*, u."name" AS "userName" FROM "Activity" l LEFT JOIN "User" u ON u."id" = l."userId" ${wide ? sql`` : sql`WHERE l."userId" = ${u.id}`} ORDER BY l."createdAt" DESC, l."id" DESC LIMIT 8`),
     viewsByDay(range),
   ]);
   const sum = (n: number) => daily.slice(-n).reduce((s, r) => s + r.views, 0);
-  const stats = [["stat_total", total, FileText, "text-sky-600 bg-sky-500/10"], ["stat_published", published, Newspaper, "text-emerald-600 bg-emerald-500/10"], ["stat_drafts", drafts, FilePen, "text-slate-500 bg-slate-500/10"], ["stat_pending", pending, Hourglass, "text-amber-600 bg-amber-500/10"], ["stat_scheduled", scheduled, CalendarClock, "text-violet-600 bg-violet-500/10"], ["stat_views", views._sum.views ?? 0, Eye, "text-accent-ink bg-accent/15"]] as const;
+  const stats = [["stat_total", total, FileText, "text-sky-600 bg-sky-500/10"], ["stat_published", published, Newspaper, "text-emerald-600 bg-emerald-500/10"], ["stat_drafts", drafts, FilePen, "text-slate-500 bg-slate-500/10"], ["stat_pending", pending, Hourglass, "text-amber-600 bg-amber-500/10"], ["stat_scheduled", scheduled, CalendarClock, "text-violet-600 bg-violet-500/10"], ["stat_views", views.views, Eye, "text-accent-ink bg-accent/15"]] as const;
   return (
     <div className="space-y-6">
       <PageHead title={t("welcome_back", { name: u.name.split(" ")[0] })} sub={t("nav_dashboard")} />
@@ -37,7 +38,7 @@ export default async function Dashboard() {
       <div className="grid gap-5 lg:grid-cols-3">
         <Card><CardHeader>{t("most_viewed")}</CardHeader><CardBody><Rows empty={t("nothing_yet")} rows={top.map((a) => ({ k: a.id, href: `/admin/articles/${a.id}`, text: a.translations[0]?.title ?? `#${a.id}`, meta: String(a.views) }))} /></CardBody></Card>
         <Card><CardHeader>{t("latest_posts")}</CardHeader><CardBody><Rows empty={t("nothing_yet")} rows={recent.map((a) => ({ k: a.id, href: `/admin/articles/${a.id}`, text: a.translations[0]?.title ?? `#${a.id}`, meta: t(`status_${a.status}`) }))} /></CardBody></Card>
-        <Card><CardHeader>{t("recent_activity")}</CardHeader><CardBody><Rows empty={t("nothing_yet")} rows={log.map((l) => ({ k: l.id, href: l.articleId ? `/admin/articles/${l.articleId}` : undefined, text: `${l.user?.name ?? t("system")}: ${l.action}`, meta: fmtDateTime(l.createdAt, lang as L) }))} /></CardBody></Card>
+        <Card><CardHeader>{t("recent_activity")}</CardHeader><CardBody><Rows empty={t("nothing_yet")} rows={log.map((l) => ({ k: l.id, href: l.articleId ? `/admin/articles/${l.articleId}` : undefined, text: `${l.userName ?? t("system")}: ${l.action}`, meta: fmtDateTime(l.createdAt, lang as L) }))} /></CardBody></Card>
       </div>
       {wide && <p className="text-sm"><Link href="/admin/analytics" className="font-semibold text-accent-ink hover:underline">{t("nav_analytics")} →</Link></p>}
     </div>

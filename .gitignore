@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+# secrets: only .env.example is tracked
+.env
+.env.*
+!.env.example
+media-backup/

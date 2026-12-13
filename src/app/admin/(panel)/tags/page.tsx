@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Tag } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { loc } from "@/lib/i18n";
@@ -12,7 +13,7 @@ import { saveTag, deleteTag } from "./actions";
 
 export default async function Tags({ searchParams }: { searchParams: Promise<{ q?: string; edit?: string; e?: string; ok?: string }> }) {
   await requirePerm("taxonomy.manage"); const { t, lang } = await adminT(); const sp = await searchParams, q = (sp.q ?? "").trim().slice(0, 80);
-  const rows = await db.tag.findMany({ orderBy: { key: "asc" }, include: { _count: { select: { articles: true } } } });
+  const rows = (await db.rows<Tag & { n: number }>(sql`SELECT x.*, (SELECT count(*) FROM "_ArticleToTag" j WHERE j."B" = x."id") AS n FROM "Tag" x ORDER BY x."key" ASC`)).map(({ n, ...r }) => ({ ...r, _count: { articles: n } }));
   const shown = q ? rows.filter((r) => loc(r.names, "uz").toLowerCase().includes(q.toLowerCase()) || r.key.includes(q.toLowerCase())) : rows;
   const cur = rows.find((r) => r.id === Number(sp.edit)), g = (j: unknown, l: string) => ((j as Record<string, string>) ?? {})[l] ?? "";
   return (

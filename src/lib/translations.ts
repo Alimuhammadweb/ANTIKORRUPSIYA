@@ -1,5 +1,5 @@
-import type { Lang } from "@prisma/client";
-import { db } from "./db";
+import { db, sql } from "./db";
+import type { Article, Lang, Translation } from "./types";
 import { LANGS, isLang, type L } from "./locales";
 import { can, type Actor } from "./permissions";
 import { canEditArticle } from "./workflow";
@@ -39,17 +39,17 @@ export async function setTranslationStatusCore(u: Actor, f: FormData): Promise<O
   const id = Number(f.get("articleId")) || 0, langRaw = String(f.get("lang") ?? ""), to = String(f.get("to") ?? "");
   if (!isLang(langRaw) || !isTrStatus(to)) return fail("/admin/articles", "invalid");
   const lang: Lang = langRaw, back = edit(id, lang);
-  const a = await db.article.findUnique({ where: { id }, include: { translations: { where: { lang } } } });
+  const a = await db.maybe<Article>(sql`SELECT * FROM "Article" WHERE "id" = ${id}`);
   if (!a) return fail("/admin/articles", "not_found");
   if (!canEditArticle(u, a)) return fail(back, "forbidden");
-  const tr = a.translations[0]; if (!tr) return fail(back, "not_found");
+  const tr = await db.maybe<Translation>(sql`SELECT * FROM "Translation" WHERE "articleId" = ${id} AND "lang" = ${lang}`); if (!tr) return fail(back, "not_found");
   const r = resolveTrStatus(u, { requested: to, current: tr.status as TrStatus, goStatus: null }); if (!r.ok) return fail(back, r.code);
   if ((r.status === "PUBLISHED" || r.status === "REVIEW") && (!tr.title.trim() || !docHasContent(toDoc(tr.blocks)))) return fail(back, "need_translation"); // an empty version is never "ready"
   const now = new Date();
-  await db.$transaction([
-    db.translation.update({ where: { articleId_lang: { articleId: id, lang } }, data: { status: r.status, ...(r.status === "PUBLISHED" ? { publishedAt: tr.publishedAt ?? now } : {}) } }),
-    db.activity.create({ data: { userId: u.id, action: `translation ${lang}: ${tr.status} → ${r.status}`, articleId: id } }),
-  ]);
+  await db.tx(async (tx) => {
+    await tx.exec(sql`UPDATE "Translation" SET "status" = ${r.status}, "publishedAt" = ${r.status === "PUBLISHED" ? tr.publishedAt ?? now : tr.publishedAt} WHERE "articleId" = ${id} AND "lang" = ${lang}`);
+    await tx.exec(sql`INSERT INTO "Activity" ("userId", "action", "articleId") VALUES (${u.id}, ${`translation ${lang}: ${tr.status} → ${r.status}`}, ${id})`);
+  });
   return { to: back, code: "tr_status_changed", kind: "ok", revalidate: rv(id) };
 }
 
@@ -59,17 +59,20 @@ export async function linkTranslationCore(u: Actor, f: FormData): Promise<Outcom
   const id = Number(f.get("articleId")) || 0, sourceId = Number(f.get("sourceId")) || 0, back = `/admin/articles/${id}`;
   if (!can(u, "article.editAny")) return fail(back, "forbidden");
   if (!id || !sourceId || id === sourceId) return fail(back, "invalid");
-  const [target, source] = await Promise.all([db.article.findUnique({ where: { id }, include: { translations: { select: { lang: true } } } }), db.article.findUnique({ where: { id: sourceId }, include: { translations: true } })]);
+  const [target, source, targetLangs, sourceTrs] = await Promise.all([
+    db.maybe<Article>(sql`SELECT * FROM "Article" WHERE "id" = ${id}`), db.maybe<Article>(sql`SELECT * FROM "Article" WHERE "id" = ${sourceId}`),
+    db.rows<{ lang: Lang }>(sql`SELECT "lang" FROM "Translation" WHERE "articleId" = ${id}`), db.rows<Translation>(sql`SELECT * FROM "Translation" WHERE "articleId" = ${sourceId} ORDER BY "id"`),
+  ]);
   if (!target || !source) return fail("/admin/articles", "not_found");
-  if (source.translations.length !== 1) return fail(back, "link_not_single");
-  const tr = source.translations[0];
-  if (target.translations.some((x) => x.lang === tr.lang)) return fail(edit(id, tr.lang), "link_lang_taken");
+  if (sourceTrs.length !== 1) return fail(back, "link_not_single");
+  const tr = sourceTrs[0];
+  if (targetLangs.some((x) => x.lang === tr.lang)) return fail(edit(id, tr.lang), "link_lang_taken");
   try {
-    await db.$transaction(async (tx) => {
-      const moved = await tx.translation.updateMany({ where: { id: tr.id, articleId: sourceId }, data: { articleId: id } });
-      if (!moved.count) throw new Error("race");
-      await tx.article.update({ where: { id: sourceId }, data: { status: "ARCHIVED", trending: false, trendingOrder: null } });
-      await tx.activity.createMany({ data: [{ userId: u.id, action: `linked ${tr.lang} version from #${sourceId}`, articleId: id }, { userId: u.id, action: `${tr.lang} version moved to #${id}; archived`, articleId: sourceId }] });
+    await db.tx(async (tx) => {
+      const moved = await tx.exec(sql`UPDATE "Translation" SET "articleId" = ${id} WHERE "id" = ${tr.id} AND "articleId" = ${sourceId}`);
+      if (!moved) throw new Error("race");
+      await tx.exec(sql`UPDATE "Article" SET "status" = 'ARCHIVED', "trending" = FALSE, "trendingOrder" = NULL, "updatedAt" = ${new Date()} WHERE "id" = ${sourceId}`);
+      await tx.exec(sql`INSERT INTO "Activity" ("userId", "action", "articleId") VALUES (${u.id}, ${`linked ${tr.lang} version from #${sourceId}`}, ${id}), (${u.id}, ${`${tr.lang} version moved to #${id}; archived`}, ${sourceId})`);
     });
   } catch { return fail(back, "save_failed"); }
   return { to: edit(id, tr.lang), code: "translation_linked", kind: "ok", revalidate: [...rv(id), `/admin/articles/${sourceId}`] };
@@ -80,17 +83,18 @@ export async function unlinkTranslationCore(u: Actor, f: FormData): Promise<Outc
   const id = Number(f.get("articleId")) || 0, langRaw = String(f.get("lang") ?? ""), back = `/admin/articles/${id}`;
   if (!can(u, "article.editAny")) return fail(back, "forbidden");
   if (!isLang(langRaw)) return fail(back, "invalid");
-  const lang: Lang = langRaw, a = await db.article.findUnique({ where: { id }, include: { translations: { select: { lang: true } } } });
+  const lang: Lang = langRaw, a = await db.maybe<Article>(sql`SELECT * FROM "Article" WHERE "id" = ${id}`);
   if (!a) return fail("/admin/articles", "not_found");
-  if (a.translations.length < 2 || !a.translations.some((x) => x.lang === lang)) return fail(back, "unlink_last");
+  const langs = await db.rows<{ lang: Lang }>(sql`SELECT "lang" FROM "Translation" WHERE "articleId" = ${id}`);
+  if (langs.length < 2 || !langs.some((x) => x.lang === lang)) return fail(back, "unlink_last");
   let newId = 0;
   try {
-    await db.$transaction(async (tx) => {
-      const n = await tx.article.create({ data: { format: a.format, categoryId: a.categoryId, coverId: a.coverId, authorId: a.authorId, status: "DRAFT" } });
-      const moved = await tx.translation.updateMany({ where: { articleId: id, lang }, data: { articleId: n.id } });
-      if (!moved.count) throw new Error("race");
+    await db.tx(async (tx) => {
+      const n = await tx.one<{ id: number }>(sql`INSERT INTO "Article" ("format", "categoryId", "coverId", "authorId", "status") VALUES (${a.format}, ${a.categoryId}, ${a.coverId}, ${a.authorId}, 'DRAFT') RETURNING "id"`);
+      const moved = await tx.exec(sql`UPDATE "Translation" SET "articleId" = ${n.id} WHERE "articleId" = ${id} AND "lang" = ${lang}`);
+      if (!moved) throw new Error("race");
       newId = n.id;
-      await tx.activity.createMany({ data: [{ userId: u.id, action: `${lang} version split off to #${n.id}`, articleId: id }, { userId: u.id, action: `created from ${lang} version of #${id}`, articleId: n.id }] });
+      await tx.exec(sql`INSERT INTO "Activity" ("userId", "action", "articleId") VALUES (${u.id}, ${`${lang} version split off to #${n.id}`}, ${id}), (${u.id}, ${`created from ${lang} version of #${id}`}, ${n.id})`);
     });
   } catch { return fail(back, "save_failed"); }
   return { to: edit(newId, lang), code: "translation_unlinked", kind: "ok", revalidate: [...rv(id), `/admin/articles/${newId}`] };

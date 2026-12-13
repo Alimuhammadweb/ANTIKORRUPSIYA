@@ -53,42 +53,46 @@ test("buildNav: localized, no duplicate links, sections appear only when they ex
 
 // ───────── database tests (TEST_DATABASE_URL only) ─────────
 type Db = typeof import("../src/lib/db")["db"];
-let db: Db, Q: typeof import("../src/lib/queries"), SEED: typeof import("../src/lib/nav-seed");
+import { fx } from "./_data";
+import { sql } from "../src/lib/sql";
+let db: Db, F: ReturnType<typeof fx>, Q: typeof import("../src/lib/queries"), SEED: typeof import("../src/lib/nav-seed");
 const made = { articles: [] as number[], projects: [] as number[] };
 const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }] };
-before(async () => { if (SKIP) return; db = (await import("../src/lib/db")).db; Q = await import("../src/lib/queries"); SEED = await import("../src/lib/nav-seed"); });
+before(async () => { if (SKIP) return; db = (await import("../src/lib/db")).db; F = fx(db); Q = await import("../src/lib/queries"); SEED = await import("../src/lib/nav-seed"); });
 after(async () => {
   if (SKIP) return;
-  await db.article.deleteMany({ where: { id: { in: made.articles } } }); await db.specialProject.deleteMany({ where: { id: { in: made.projects } } });
-  await db.category.deleteMany({ where: { key: `${RUN}-legacy` } }); await db.$disconnect();
+  await db.exec(sql`DELETE FROM "Article" WHERE "id" = ANY(${sql.ints(made.articles)})`); await db.exec(sql`DELETE FROM "SpecialProject" WHERE "id" = ANY(${sql.ints(made.projects)})`);
+  await db.exec(sql`DELETE FROM "Category" WHERE "key" = ${`${RUN}-legacy`}`); await db.end();
 });
-const art = async (data: Record<string, unknown>, trs: { lang: "uz" | "uzl" | "qq" | "qqc" | "ru" | "en"; status?: "PUBLISHED" | "DRAFT" }[], title: string) => {
-  const a = await db.article.create({ data: { status: "PUBLISHED", publishedAt: new Date(Date.now() - 60_000), ...data, translations: { create: trs.map((t) => ({ lang: t.lang, status: t.status ?? "PUBLISHED", slug: `${title}-${t.lang}-${RUN}`, title: `${title} ${t.lang} ${RUN}`, blocks: doc })) } } as never });
+const art = async (data: { format?: string; status?: string; publishedAt?: Date | null; sections?: number[] }, trs: { lang: "uz" | "uzl" | "qq" | "qqc" | "ru" | "en"; status?: "PUBLISHED" | "DRAFT" }[], title: string) => {
+  const a = await F.article({ status: "PUBLISHED", publishedAt: new Date(Date.now() - 60_000), ...data, tr: trs.map((t) => ({ lang: t.lang, status: t.status ?? "PUBLISHED", slug: `${title}-${t.lang}-${RUN}`, title: `${title} ${t.lang} ${RUN}`, blocks: doc })) });
+  for (const sid of data.sections ?? []) await db.exec(sql`INSERT INTO "_ArticleToEditorialSection" ("A", "B") VALUES (${a.id}, ${sid})`);
   made.articles.push(a.id); return a;
 };
+const row = <T>(q: ReturnType<typeof sql>) => db.one<T>(q);
 
 test("seed: creates 15 rubrics + 5 sections, a second run changes nothing, legacy rows are untouched", { skip: SKIP }, async () => {
-  const before = { cats: await db.category.count(), secs: await db.editorialSection.count() };
-  await db.category.upsert({ where: { key: "corruption" }, update: {}, create: { key: "corruption", order: 2, names: { uz: "Коррупция", en: "Corruption", ru: "Коррупция" }, slugs: { uz: "korruptsiya", en: "corruption", ru: "korruptsiya" } } });
-  await db.category.create({ data: { key: `${RUN}-legacy`, order: 1, names: { uz: "Эски" }, slugs: { uz: `${RUN}-eski` } } });
+  const before = { cats: await db.count(sql`SELECT count(*) FROM "Category"`), secs: await db.count(sql`SELECT count(*) FROM "EditorialSection"`) };
+  await db.exec(sql`INSERT INTO "Category" ("key", "order", "names", "slugs") VALUES ('corruption', 2, ${sql.json({ uz: "Коррупция", en: "Corruption", ru: "Коррупция" })}, ${sql.json({ uz: "korruptsiya", en: "corruption", ru: "korruptsiya" })}) ON CONFLICT ("key") DO NOTHING`);
+  await db.exec(sql`INSERT INTO "Category" ("key", "order", "names", "slugs") VALUES (${`${RUN}-legacy`}, 1, ${sql.json({ uz: "Эски" })}, ${sql.json({ uz: `${RUN}-eski` })})`);
   const r1 = await SEED.seedNavigation(db), r2 = await SEED.seedNavigation(db);
   assert.deepEqual([r2.categoriesCreated, r2.categoriesUpdated, r2.sectionsCreated, r2.sectionsUpdated], [[], [], [], []], "second run is a no-op");
-  for (const k of RUBRIC_KEYS) assert.equal(await db.category.count({ where: { key: k } }), 1, k);
-  for (const s of SECTIONS) assert.equal(await db.editorialSection.count({ where: { key: s.key } }), 1, s.key);
-  const corr = await db.category.findUniqueOrThrow({ where: { key: "corruption" } }), n = corr.names as Record<string, string>, sl = corr.slugs as Record<string, string>;
+  for (const k of RUBRIC_KEYS) assert.equal(await db.count(sql`SELECT count(*) FROM "Category" WHERE "key" = ${k}`), 1, k);
+  for (const s of SECTIONS) assert.equal(await db.count(sql`SELECT count(*) FROM "EditorialSection" WHERE "key" = ${s.key}`), 1, s.key);
+  const corr = await row<{ names: unknown; slugs: unknown }>(sql`SELECT * FROM "Category" WHERE "key" = 'corruption'`), n = corr.names as Record<string, string>, sl = corr.slugs as Record<string, string>;
   assert.equal(n.uz, "Коррупция"); assert.equal(n.en, "Corruption", "existing English name kept"); assert.equal(n.qq, "Korrupciya"); assert.equal(n.uzl, "Korruptsiya", "Latin derived by script conversion (ц -> ts)"); assert.equal(sl.en, "corruption");
-  const legacy = await db.category.findUniqueOrThrow({ where: { key: `${RUN}-legacy` } }); assert.equal(legacy.active, true); assert.deepEqual(legacy.names, { uz: "Эски" });
-  assert.ok(await db.category.count() >= before.cats + 1, "nothing was deleted (other test files share this database, so no exact count is asserted)"); void r1; void before.secs;
+  const legacy = await row<{ active: boolean; names: unknown }>(sql`SELECT * FROM "Category" WHERE "key" = ${`${RUN}-legacy`}`); assert.equal(legacy.active, true); assert.deepEqual(legacy.names, { uz: "Эски" });
+  assert.ok(await db.count(sql`SELECT count(*) FROM "Category"`) >= before.cats + 1, "nothing was deleted (other test files share this database, so no exact count is asserted)"); void r1; void before.secs;
 });
 test("sections resolve by their own slug in all six languages", { skip: SKIP }, async () => {
   await SEED.seedNavigation(db);
-  for (const l of LANGS) { const s = await db.editorialSection.findUniqueOrThrow({ where: { key: "factcheck" } }); const found = await Q.findSection(l, Q.slugOf(s, l)); assert.equal(found?.key, "factcheck", l); }
+  for (const l of LANGS) { const s = await row<{ key: string; slugs: unknown }>(sql`SELECT * FROM "EditorialSection" WHERE "key" = 'factcheck'`); const found = await Q.findSection(l, Q.slugOf(s, l)); assert.equal(found?.key, "factcheck", l); }
   assert.equal(await Q.findSection("uz", "no-such-section"), null);
 });
 test("section listing: tagged articles + (investigation) every INVESTIGATION-format article, only published language versions", { skip: SKIP }, async () => {
   await SEED.seedNavigation(db);
-  const inv = await db.editorialSection.findUniqueOrThrow({ where: { key: "investigation" } }), fc = await db.editorialSection.findUniqueOrThrow({ where: { key: "factcheck" } });
-  const a = await art({ format: "INVESTIGATION" }, [{ lang: "uz" }], `inv${RUN}`), b = await art({ sections: { connect: [{ id: inv.id }, { id: fc.id }] } }, [{ lang: "uz" }, { lang: "ru", status: "DRAFT" }], `tag${RUN}`);
+  const inv = await row<{ id: number; key: string }>(sql`SELECT * FROM "EditorialSection" WHERE "key" = 'investigation'`), fc = await row<{ id: number; key: string }>(sql`SELECT * FROM "EditorialSection" WHERE "key" = 'factcheck'`);
+  const a = await art({ format: "INVESTIGATION" }, [{ lang: "uz" }], `inv${RUN}`), b = await art({ sections: [inv.id, fc.id] }, [{ lang: "uz" }, { lang: "ru", status: "DRAFT" }], `tag${RUN}`);
   const ids = async (lang: "uz" | "ru", s: typeof inv) => (await Q.listArticles(lang, Q.sectionWhere(s), { page: 1, take: 100 })).items.map((x) => x.id);
   const uz = await ids("uz", inv); assert.ok(uz.includes(a.id) && uz.includes(b.id));
   const fcIds = await ids("uz", fc); assert.ok(fcIds.includes(b.id) && !fcIds.includes(a.id), "fact-check does not collect investigations");
@@ -101,11 +105,12 @@ test("an article whose only version is a DRAFT language version is not public", 
 });
 test("special projects: visibility, per-language versions, ordered articles, language fallback", { skip: SKIP }, async () => {
   const now = new Date(Date.now() - 1000);
-  const p = await db.specialProject.create({ data: { key: `${RUN}-p`, status: "PUBLISHED", publishedAt: now, translations: { create: [{ lang: "uz", slug: `${RUN}-loyiha`, title: "Лойиҳа" }, { lang: "uzl", slug: `${RUN}-loyiha-lot`, title: "Loyiha" }] } } });
-  const hidden = await db.specialProject.create({ data: { key: `${RUN}-h`, status: "DRAFT", translations: { create: [{ lang: "uz", slug: `${RUN}-yashirin`, title: "Яширин" }] } } });
+  const proj = async (key: string, status: string, publishedAt: Date | null, trs: [string, string, string][]) => { const p = await db.one<{ id: number }>(sql`INSERT INTO "SpecialProject" ("key", "status", "publishedAt") VALUES (${key}, ${status}, ${publishedAt}) RETURNING "id"`); for (const [lang, slug, title] of trs) await db.exec(sql`INSERT INTO "SpecialProjectTranslation" ("projectId", "lang", "slug", "title") VALUES (${p.id}, ${lang}, ${slug}, ${title})`); return p; };
+  const p = await proj(`${RUN}-p`, "PUBLISHED", now, [["uz", `${RUN}-loyiha`, "Лойиҳа"], ["uzl", `${RUN}-loyiha-lot`, "Loyiha"]]);
+  const hidden = await proj(`${RUN}-h`, "DRAFT", null, [["uz", `${RUN}-yashirin`, "Яширин"]]);
   made.projects.push(p.id, hidden.id);
   const a1 = await art({}, [{ lang: "uz" }, { lang: "uzl" }], `p2${RUN}`), a2 = await art({}, [{ lang: "uz" }], `p1${RUN}`), a3 = await art({ status: "DRAFT", publishedAt: null }, [{ lang: "uz" }], `p3${RUN}`);
-  await db.articleProject.createMany({ data: [{ articleId: a1.id, projectId: p.id, position: 2 }, { articleId: a2.id, projectId: p.id, position: 1 }, { articleId: a3.id, projectId: p.id, position: 0 }] });
+  for (const [a, pos] of [[a1, 2], [a2, 1], [a3, 0]] as const) await db.exec(sql`INSERT INTO "ArticleProject" ("articleId", "projectId", "position") VALUES (${a.id}, ${p.id}, ${pos})`);
   assert.equal(await Q.findProject("uz", `${RUN}-yashirin`), null, "draft project is not public");
   const own = await Q.findProject("uzl", `${RUN}-loyiha-lot`); assert.equal(own?.exact, true); assert.equal(own?.tr.title, "Loyiha");
   const fb = await Q.findProject("ru", `${RUN}-loyiha`); assert.equal(fb?.exact, false, "no ru version: shown as the Uzbek version, flagged"); assert.equal(fb?.tr.lang, "uz");

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import type { Article } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { Flash, PageHead } from "@/components/admin/bits";
@@ -12,8 +14,8 @@ import { addTrending, removeTrending, moveTrending } from "./actions";
 export default async function Trending({ searchParams }: { searchParams: Promise<{ q?: string; e?: string; ok?: string }> }) {
   await requirePerm("trending.manage"); const { t } = await adminT(); const sp = await searchParams, q = (sp.q ?? "").trim().slice(0, 100);
   const [list, cands] = await Promise.all([
-    db.article.findMany({ where: { trending: true }, orderBy: [{ trendingOrder: { sort: "asc", nulls: "last" } }, { publishedAt: "desc" }], include: { translations: { select: { title: true, lang: true } } } }),
-    db.article.findMany({ where: { status: "PUBLISHED", trending: false, ...(q ? { translations: { some: { title: { contains: q, mode: "insensitive" } } } } : {}) }, orderBy: { publishedAt: "desc" }, take: 10, include: { translations: { select: { title: true }, take: 1 } } }),
+    db.rows<Article>(sql`SELECT * FROM "Article" WHERE "trending" ORDER BY "trendingOrder" ASC NULLS LAST, "publishedAt" DESC, "id" DESC`).then((r) => slimTranslations(r)),
+    db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE a."status" = 'PUBLISHED' AND NOT a."trending" ${q ? sql`AND EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."title" ILIKE ${sql.contains(q)})` : sql``} ORDER BY a."publishedAt" DESC, a."id" DESC LIMIT 10`).then((r) => slimTranslations(r, { take: 1 })),
   ]);
   const title = (a: (typeof list)[number]) => a.translations[0]?.title ?? `#${a.id}`;
   return (

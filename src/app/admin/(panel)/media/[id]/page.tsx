@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Media } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -15,7 +16,8 @@ import { updateMedia, deleteMedia } from "../actions";
 
 export default async function MediaItem({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ e?: string; ok?: string }> }) {
   const u = await requirePerm("media.upload"); const { t, lang } = await adminT(); const sp = await searchParams;
-  const m = await db.media.findUnique({ where: { id: Number((await params).id) || 0 }, include: { uploadedBy: { select: { name: true } } } }); if (!m) notFound();
+  const mm = await db.maybe<Media & { uploaderName: string | null }>(sql`SELECT m.*, u."name" AS "uploaderName" FROM "Media" m LEFT JOIN "User" u ON u."id" = m."uploadedById" WHERE m."id" = ${Number((await params).id) || 0}`); if (!mm) notFound();
+  const m = { ...mm, uploadedBy: mm.uploaderName ? { name: mm.uploaderName } : null };
   const use = await usageOf(m), canEdit = can(u, "media.editAny") || m.uploadedById === u.id;
   return (
     <div className="max-w-4xl">

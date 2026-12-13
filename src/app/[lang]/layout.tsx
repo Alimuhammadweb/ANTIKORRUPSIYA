@@ -2,9 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Bell, CalendarDays, Mail, Search } from "lucide-react";
 import { LANGS, T, fmtToday, isLang } from "@/lib/i18n";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Category, EditorialSection } from "@/lib/types";
 import { getSite } from "@/lib/settings";
-import { base } from "@/lib/queries";
+import { base, F } from "@/lib/queries";
 import { buildNav } from "@/lib/nav";
 import { Ticker } from "@/components/ticker";
 import { Suspense } from "react";
@@ -21,7 +22,7 @@ export const dynamic = "force-dynamic";
 export function generateStaticParams() { return LANGS.map((lang) => ({ lang })); }
 export default async function LangLayout({ children, params }: { children: React.ReactNode; params: Promise<{ lang: string }> }) {
   const { lang } = await params; if (!isLang(lang)) notFound();
-  const [cats, secs, site, notices] = await Promise.all([db.category.findMany({ where: { active: true }, orderBy: { order: "asc" } }), db.editorialSection.findMany({ where: { active: true }, orderBy: { order: "asc" } }), getSite(), db.article.count({ where: base(lang, { format: "ANNOUNCEMENT" }) }).catch(() => 0)]), t = T[lang];
+  const [cats, secs, site, notices] = await Promise.all([db.rows<Category>(sql`SELECT * FROM "Category" WHERE "active" ORDER BY "order" ASC, "id" ASC`), db.rows<EditorialSection>(sql`SELECT * FROM "EditorialSection" WHERE "active" ORDER BY "order" ASC, "id" ASC`), getSite(), db.count(sql`SELECT count(*) FROM "Article" a WHERE ${base(lang, F.format("ANNOUNCEMENT"))}`).catch(() => 0)]), t = T[lang];
   const nav = buildNav(lang, cats, secs), home = nav.home, allCats = nav.allRubrics, footerLinks = [...nav.main, ...nav.wide, ...nav.more];
   const social = ([["Telegram", site.telegram], ["Facebook", site.facebook], ["X", site.x], ["YouTube", site.youtube], ["Instagram", site.instagram]] as [string, string][]).filter(([, u]) => u);
   const Social = ({ cls = "" }: { cls?: string }) => social.length > 0 ? <ul className={`flex items-center gap-1 ${cls}`} aria-label={t.followUs}>{social.map(([n, u]) => <li key={n}><a href={u} target="_blank" rel="noopener noreferrer" aria-label={n} title={n} className="grid size-9 place-items-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white"><SocialIcon name={n} className="size-[18px]" /></a></li>)}</ul> : null;

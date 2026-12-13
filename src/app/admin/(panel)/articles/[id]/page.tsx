@@ -2,7 +2,11 @@ import Link from "next/link";
 import { randomUUID } from "crypto";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { loadFullArticle } from "@/lib/article-load";
+import { groupBy } from "@/lib/rel";
+import { loadProjects } from "@/lib/queries";
+import type { Activity, Article, Lang, Category, EditorialSection, Tag } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -29,18 +33,25 @@ type SP = { e?: string; ok?: string; lang?: string; link?: string };
 export default async function Edit({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<SP> }) {
   const u = await requirePerm("article.create"); const { t, lang: ui } = await adminT();
   const { id } = await params, sp = await searchParams;
-  const a = id === "new" ? null : await db.article.findUnique({ where: { id: Number(id) || 0 }, include: { translations: true, sections: { select: { id: true } }, projects: { select: { projectId: true } }, tags: true, cover: true, submission: { select: { id: true } }, images: { orderBy: { position: "asc" }, include: { media: true } }, author: { select: { name: true } } } });
+  const a0 = id === "new" ? null : await loadFullArticle(Number(id) || 0);
+  const a = a0 && { ...a0, submission: (await db.maybe<{ id: number }>(sql`SELECT "id" FROM "TelegramSubmission" WHERE "articleId" = ${a0.id}`)) };
   if (id !== "new" && (!a || !canViewArticle(u, a))) notFound();
   // One page = one language version of the article. Default: Uzbek Cyrillic (a legacy post that only has another language opens that one); ?lang= picks another.
   const main = a?.translations.find((x) => x.lang === "uz") ?? a?.translations[0];
   const lang: L = isLang(sp.lang ?? "") ? (sp.lang as L) : ((main?.lang as L | undefined) ?? "uz");
   const editable = !a || canEditArticle(u, a), tr = a?.translations.find((x) => x.lang === lang);
-  const [cats, sections, projects, tags, log] = await Promise.all([db.category.findMany({ orderBy: { order: "asc" } }), db.editorialSection.findMany({ where: { active: true }, orderBy: { order: "asc" } }), db.specialProject.findMany({ orderBy: { id: "desc" }, take: 200, include: { translations: { select: { lang: true, title: true } } } }), db.tag.findMany({ orderBy: { key: "asc" }, include: { _count: { select: { articles: true } } } }), a ? db.activity.findMany({ where: { articleId: a.id }, orderBy: { createdAt: "desc" }, take: 12, include: { user: true } }) : []]);
+  const [cats, sections, projects, tags, log] = await Promise.all([
+    db.rows<Category>(sql`SELECT * FROM "Category" ORDER BY "order" ASC, "id" ASC`),
+    db.rows<EditorialSection>(sql`SELECT * FROM "EditorialSection" WHERE "active" ORDER BY "order" ASC, "id" ASC`),
+    loadProjects(sql`TRUE`, sql`p."id" DESC`, { take: 200 }),
+    db.rows<Tag & { n: number }>(sql`SELECT g.*, (SELECT count(*) FROM "_ArticleToTag" j WHERE j."B" = g."id") AS n FROM "Tag" g ORDER BY g."key" ASC`).then((r) => r.map(({ n, ...g }) => ({ ...g, _count: { articles: n } }))),
+    a ? db.rows<Activity & { userName: string | null }>(sql`SELECT l.*, u."name" AS "userName" FROM "Activity" l LEFT JOIN "User" u ON u."id" = l."userId" WHERE l."articleId" = ${a.id} ORDER BY l."createdAt" DESC, l."id" DESC LIMIT 12`).then((r) => r.map((l) => ({ ...l, user: l.userName ? { name: l.userName } : null }))) : Promise.resolve([] as (Activity & { user: { name: string } | null })[]),
+  ]);
   const next = a ? allowedNext(u, a) : [], dto = (m: NonNullable<typeof a>["cover"]) => m && { id: m.id, path: m.path, kind: m.kind, mime: m.mime, size: m.size, filename: m.filename, alt: m.alt, caption: m.caption, credit: m.credit };
   const mayPublish = can(u, "article.publish") || !!u.canPublish, live = a?.status === "PUBLISHED", mx = trMatrix(a?.translations ?? []), curState: TrState = mx[lang];
   const trOptions = (cur: TrState) => TR_STATUSES.filter((x) => x === cur || x === "DRAFT" || x === "REVIEW" || (x === "PUBLISHED" && mayPublish) || (x === "ARCHIVED" && can(u, "article.archive")));
   const q = (sp.link ?? "").trim().slice(0, 100), groupLangs = new Set(a?.translations.map((x) => x.lang));
-  const candidates = a && q && can(u, "article.editAny") ? (await db.article.findMany({ where: { id: { not: a.id }, translations: { some: { title: { contains: q, mode: "insensitive" } } } }, orderBy: { id: "desc" }, take: 30, include: { translations: { select: { lang: true, title: true, slug: true } } } })).filter((c) => c.translations.length === 1 && !groupLangs.has(c.translations[0].lang)).slice(0, 8) : [];
+  const candidates = a && q && can(u, "article.editAny") ? (await (async () => { const rs = await db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE a."id" <> ${a.id} AND EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."title" ILIKE ${sql.contains(q)}) ORDER BY a."id" DESC LIMIT 30`); const by = groupBy(rs.length ? await db.rows<{ articleId: number; lang: Lang; title: string; slug: string }>(sql`SELECT "articleId", "lang"::text AS lang, "title", "slug" FROM "Translation" WHERE "articleId" = ANY(${sql.ints(rs.map((r) => r.id))}) ORDER BY "id"`) : [], (t) => t.articleId); return rs.map((r) => ({ ...r, translations: by.get(r.id) ?? [] })); })()).filter((c) => c.translations.length === 1 && !groupLangs.has(c.translations[0].lang)).slice(0, 8) : [];
   const hid = (to: string) => <><input type="hidden" name="articleId" value={a!.id} /><input type="hidden" name="to" value={to} /></>;
   return (
     <div className="space-y-5">

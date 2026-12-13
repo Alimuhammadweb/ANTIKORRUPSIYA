@@ -1,15 +1,17 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Sql } from "@/lib/sql";
+import type { EditorialSection } from "@/lib/types";
 import { isLang, T } from "@/lib/i18n";
-import { listArticles, popular, slugOf } from "@/lib/queries";
+import { listArticles, popular, slugOf, ALL, F } from "@/lib/queries";
 import { Grid, PageHeader, Pager } from "@/components/listing";
 import { alternatesFor } from "@/lib/seo";
 import { hp } from "@/lib/locales";
 
 export const dynamic = "force-dynamic";
-const SECTIONS = { latest: {}, popular: {}, trending: { trending: true }, videos: { format: "VIDEO" }, interviews: { format: "INTERVIEW" }, announcements: { format: "ANNOUNCEMENT" } } as const;
+const SECTIONS = { latest: ALL, popular: ALL, trending: F.trending, videos: F.format("VIDEO"), interviews: F.format("INTERVIEW"), announcements: F.format("ANNOUNCEMENT") } satisfies Record<string, Sql>;
 const PERIODS = { today: 1, week: 7, month: 30, all: 0 } as const;
 type P = { params: Promise<{ lang: string; section: string }>; searchParams: Promise<{ page?: string; period?: string }> };
 export async function generateMetadata({ params }: P): Promise<Metadata> {
@@ -18,7 +20,7 @@ export async function generateMetadata({ params }: P): Promise<Metadata> {
 }
 export default async function Section({ params, searchParams }: P) {
   const { lang, section } = await params;
-  if (isLang(lang) && section === "investigations") { const s = await db.editorialSection.findUnique({ where: { key: "investigation" } }); redirect(hp(lang, `/section/${s ? slugOf(s, lang) : "investigation"}`)); } // old URL -> the investigation section
+  if (isLang(lang) && section === "investigations") { const s = await db.maybe<EditorialSection>(sql`SELECT * FROM "EditorialSection" WHERE "key" = 'investigation'`); redirect(hp(lang, `/section/${s ? slugOf(s, lang) : "investigation"}`)); } // old URL -> the investigation section
   if (!isLang(lang) || !(section in SECTIONS)) notFound();
   const sp = await searchParams, page = Math.max(1, Number(sp.page) || 1), t = T[lang];
   const period = (sp.period && sp.period in PERIODS ? sp.period : "all") as keyof typeof PERIODS;

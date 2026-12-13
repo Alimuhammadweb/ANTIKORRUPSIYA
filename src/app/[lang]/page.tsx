@@ -7,7 +7,8 @@ import { loadHome, type HomeBlock } from "@/lib/home";
 import { plainText } from "@/lib/blocks";
 import { Card, CardRow, Meta, SectionHead, Thumb, formatLabel, href, imageOf } from "@/components/listing";
 import { HeroSlider, type Slide } from "@/components/hero-slider";
-import { listArticles, slugOf, type Item } from "@/lib/queries";
+import { listArticles, slugOf, F, type Item } from "@/lib/queries";
+import { sql } from "@/lib/sql";
 import { alternatesFor } from "@/lib/seo";
 import { hp } from "@/lib/locales";
 
@@ -92,7 +93,7 @@ function toSlide(a: Item, lang: L): Slide {
  *  the newest published articles fill the remaining places. With very few articles the side list wins over extra slides, then slides may repeat list items. */
 async function topStories(lang: L, hero: HomeBlock | undefined, side: HomeBlock | undefined, fallback: Item) {
   const picked = hero?.items.length ? hero.items : [fallback];
-  const newest = async (take: number, not: number[], withCover = false) => take > 0 ? (await listArticles(lang, { id: { notIn: not }, ...(withCover ? { coverId: { not: null } } : {}) }, { page: 1, take })).items : [];
+  const newest = async (take: number, not: number[], withCover = false) => take > 0 ? (await listArticles(lang, sql.and([F.notIds(not), withCover ? F.hasCover : null]), { page: 1, take })).items : [];
   const ids = (x: Item[]) => x.map((a) => a.id);
   let rail = (side?.items ?? []).filter((a) => !ids(picked).includes(a.id)).slice(0, RAIL);
   rail = [...rail, ...(await newest(RAIL - rail.length, ids([...picked, ...rail])))];

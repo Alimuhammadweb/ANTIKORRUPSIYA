@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { CalendarDays, Clock, Eye, RefreshCw } from "lucide-react";
-import type { Prisma } from "@prisma/client";
 import { T, fmtDay, fmtViews, loc, LABEL, type L } from "@/lib/i18n";
 import { HREFLANG } from "@/lib/locales";
 import { pickProjectTr } from "@/lib/queries";
+import type { FullArticle } from "@/lib/article-load";
 
 const NAME: Record<L, string> = LABEL; // same names as the header language menu
 import { slugOf, type Item } from "@/lib/queries";
@@ -14,7 +14,7 @@ import { ShareBar, ReadingProgress } from "./article-extras";
 import { Card, SectionHead, formatLabel } from "./listing";
 import { hp } from "@/lib/locales";
 
-export type FullArticle = Prisma.ArticleGetPayload<{ include: { cover: true; category: true; tags: true; sections: true; projects: { include: { project: { include: { translations: true } } } }; author: { select: { name: true } }; images: { include: { media: true } }; translations: { select: { lang: true; slug: true } } } }>;
+export type { FullArticle };
 type Tr = { lang: string; slug: string; title: string; description: string; blocks: unknown };
 
 /** The full article page body, shared by the public page and the admin preview. */

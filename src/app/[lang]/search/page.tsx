@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Category } from "@/lib/types";
 import { isLang, T, loc } from "@/lib/i18n";
-import { listArticles } from "@/lib/queries";
+import { listArticles, F } from "@/lib/queries";
 import { Search as SearchIcon } from "lucide-react";
 import { Grid, PageHeader, Pager } from "@/components/listing";
 import { hp } from "@/lib/locales";
@@ -12,18 +13,18 @@ export const metadata: Metadata = { robots: { index: false, follow: true } };
 export default async function Search({ params, searchParams }: { params: Promise<{ lang: string }>; searchParams: Promise<{ q?: string; cat?: string; sort?: string; page?: string }> }) {
   const { lang } = await params; if (!isLang(lang)) notFound();
   const sp = await searchParams, t = T[lang], q = (sp.q ?? "").trim().slice(0, 100), page = Math.max(1, Number(sp.page) || 1);
-  const cats = await db.category.findMany({ where: { active: true }, orderBy: { order: "asc" } });
+  const cats = await db.rows<Category>(sql`SELECT * FROM "Category" WHERE "active" ORDER BY "order" ASC, "id" ASC`);
   let r: Awaited<ReturnType<typeof listArticles>> | null = null;
   if (q) {
-    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`; // visible text only: title, summary, body text nodes, category name, tag name, in any language the article has
-    const rows = await db.$queryRaw<{ articleId: number }[]>`
+    const like = sql.contains(q); // visible text only: title, summary, body text nodes, category name, tag name, in any language the article has
+    const rows = await db.rows<{ articleId: number }>(sql`
       SELECT DISTINCT t."articleId" FROM "Translation" t WHERE (
         t."title" ILIKE ${like} OR t."description" ILIKE ${like}
         OR EXISTS (SELECT 1 FROM jsonb_path_query(t."blocks", 'strict $.**.text') v WHERE jsonb_typeof(v) = 'string' AND (v #>> '{}') ILIKE ${like})
-        OR EXISTS (SELECT 1 FROM "Article" a JOIN "Category" c ON c."id" = a."categoryId" WHERE a."id" = t."articleId" AND COALESCE(NULLIF(c."names"->>${lang}, ''), c."names"->>'uz') ILIKE ${like})
-        OR EXISTS (SELECT 1 FROM "_ArticleToTag" x JOIN "Tag" g ON g."id" = x."B" WHERE x."A" = t."articleId" AND COALESCE(NULLIF(g."names"->>${lang}, ''), g."names"->>'uz') ILIKE ${like}))
-      LIMIT 500`;
-    r = await listArticles(lang, { id: { in: rows.map((x) => x.articleId) }, ...(sp.cat ? { category: { key: sp.cat } } : {}) }, { page, sort: sp.sort === "views" ? "views" : "new" });
+        OR EXISTS (SELECT 1 FROM "Article" a JOIN "Category" c ON c."id" = a."categoryId" WHERE a."id" = t."articleId" AND COALESCE(NULLIF(c."names"->>${lang}::text, ''), c."names"->>'uz') ILIKE ${like})
+        OR EXISTS (SELECT 1 FROM "_ArticleToTag" x JOIN "Tag" g ON g."id" = x."B" WHERE x."A" = t."articleId" AND COALESCE(NULLIF(g."names"->>${lang}::text, ''), g."names"->>'uz') ILIKE ${like}))
+      LIMIT 500`);
+    r = await listArticles(lang, sql.and([F.ids(rows.map((x) => x.articleId)), sp.cat ? F.categoryKey(sp.cat) : null]), { page, sort: sp.sort === "views" ? "views" : "new" });
   }
   const ctl = "h-12 rounded-xl border border-rule bg-surface px-4 text-sm shadow-sm transition-colors hover:border-mute/50 focus-visible:border-accent focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent/20";
   return (

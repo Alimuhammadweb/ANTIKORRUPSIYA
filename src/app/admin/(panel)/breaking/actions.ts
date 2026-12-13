@@ -1,7 +1,8 @@
 "use server";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { BreakingNews } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { fromLocalInput } from "@/lib/time";
@@ -13,17 +14,18 @@ export async function saveBreaking(f: FormData) {
   const startsAt = fromLocalInput(String(f.get("startsAt") ?? "")) ?? new Date(), endsAt = fromLocalInput(String(f.get("endsAt") ?? ""));
   if (endsAt && endsAt <= startsAt) redirect(`${back}${id ? "&" : "?"}e=dates`);
   const articleId = Number(f.get("articleId")) || null;
-  if (articleId && !(await db.article.findUnique({ where: { id: articleId }, select: { id: true } }))) redirect(`${back}${id ? "&" : "?"}e=invalid`);
+  if (articleId && !(await db.maybe(sql`SELECT "id" FROM "Article" WHERE "id" = ${articleId}`))) redirect(`${back}${id ? "&" : "?"}e=invalid`);
   // one language: new items are Uzbek; an old item keeps whatever language it was stored with
-  const prev = id ? await db.breakingNews.findUnique({ where: { id }, select: { lang: true } }) : null;
-  const data = { ...p.data, lang: prev?.lang ?? ("uz" as const), startsAt, endsAt, articleId, active: f.get("active") === "on" };
-  if (id) await db.breakingNews.update({ where: { id }, data }); else await db.breakingNews.create({ data });
+  const prev = id ? await db.maybe<{ lang: string }>(sql`SELECT "lang" FROM "BreakingNews" WHERE "id" = ${id}`) : null;
+  const lang = prev?.lang ?? "uz", active = f.get("active") === "on";
+  if (id) await db.exec(sql`UPDATE "BreakingNews" SET "text" = ${p.data.text}, "sortOrder" = ${p.data.sortOrder}, "lang" = ${lang}, "startsAt" = ${startsAt}, "endsAt" = ${endsAt}, "articleId" = ${articleId}, "active" = ${active} WHERE "id" = ${id}`);
+  else await db.exec(sql`INSERT INTO "BreakingNews" ("text", "sortOrder", "lang", "startsAt", "endsAt", "articleId", "active") VALUES (${p.data.text}, ${p.data.sortOrder}, ${lang}, ${startsAt}, ${endsAt}, ${articleId}, ${active})`);
   await logActivity(u.id, `breaking news ${id ? "updated" : "created"}: ${p.data.text.slice(0, 60)}`); redirect("/admin/breaking?ok=1");
 }
 export async function toggleBreaking(f: FormData) {
-  const u = await requirePerm("breaking.manage"); const id = Number(f.get("id")), b = await db.breakingNews.findUnique({ where: { id } }); if (!b) redirect("/admin/breaking");
-  await db.breakingNews.update({ where: { id }, data: { active: !b.active } }); await logActivity(u.id, `breaking news ${b.active ? "deactivated" : "activated"}`); redirect("/admin/breaking?ok=1");
+  const u = await requirePerm("breaking.manage"); const id = Number(f.get("id")), b = await db.maybe<BreakingNews>(sql`SELECT * FROM "BreakingNews" WHERE "id" = ${id}`); if (!b) redirect("/admin/breaking");
+  await db.exec(sql`UPDATE "BreakingNews" SET "active" = ${!b.active} WHERE "id" = ${id}`); await logActivity(u.id, `breaking news ${b.active ? "deactivated" : "activated"}`); redirect("/admin/breaking?ok=1");
 }
 export async function deleteBreaking(f: FormData) {
-  const u = await requirePerm("breaking.manage"); await db.breakingNews.delete({ where: { id: Number(f.get("id")) } }).catch(() => {}); await logActivity(u.id, "breaking news deleted"); redirect("/admin/breaking?ok=1");
+  const u = await requirePerm("breaking.manage"); await db.exec(sql`DELETE FROM "BreakingNews" WHERE "id" = ${Number(f.get("id")) || 0}`).catch(() => {}); await logActivity(u.id, "breaking news deleted"); redirect("/admin/breaking?ok=1");
 }

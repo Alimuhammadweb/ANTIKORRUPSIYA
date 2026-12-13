@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { EditorialSection } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { loc } from "@/lib/i18n";
@@ -16,7 +17,7 @@ import { saveSection, deleteSection } from "./actions";
 /** Editorial sections: investigation, public appeals, fact-check, official relations, "Natija bor!", author's tribune. Not categories (topics): sections are kinds of editorial output. */
 export default async function Sections({ searchParams }: { searchParams: Promise<{ edit?: string; new?: string; e?: string; ok?: string }> }) {
   await requirePerm("taxonomy.manage"); const { t, lang } = await adminT(); const sp = await searchParams;
-  const rows = await db.editorialSection.findMany({ orderBy: [{ order: "asc" }, { id: "asc" }], include: { _count: { select: { articles: true } } } });
+  const rows = (await db.rows<EditorialSection & { n: number }>(sql`SELECT x.*, (SELECT count(*) FROM "_ArticleToEditorialSection" j WHERE j."B" = x."id") AS n FROM "EditorialSection" x ORDER BY x."order" ASC, x."id" ASC`)).map(({ n, ...r }) => ({ ...r, _count: { articles: n } }));
   const cur = rows.find((r) => r.id === Number(sp.edit)), form = cur || sp.new;
   const j = (v: unknown) => (v ?? {}) as Record<string, string>;
   return (

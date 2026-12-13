@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { BreakingNews } from "@/lib/types";
 import { visible } from "@/lib/visible";
 import { T, type L } from "@/lib/i18n";
 import { hp } from "@/lib/locales";
@@ -7,10 +8,10 @@ import { hp } from "@/lib/locales";
 // Long headlines scroll as a marquee (pauses on hover/focus; static + scrollable for reduced-motion users).
 export async function Ticker({ lang }: { lang: L }) {
   const now = new Date();
-  const all = await db.breakingNews.findMany({ where: { lang: { in: lang === "uz" ? ["uz"] : [lang, "uz"] }, active: true, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] }, orderBy: [{ sortOrder: "asc" }, { startsAt: "desc" }], take: 20 });
+  const all = await db.rows<BreakingNews>(sql`SELECT * FROM "BreakingNews" WHERE "lang" = ANY(${lang === "uz" ? ["uz"] : [lang, "uz"]}::"Lang"[]) AND "active" AND "startsAt" <= ${now} AND ("endsAt" IS NULL OR "endsAt" > ${now}) ORDER BY "sortOrder" ASC, "startsAt" DESC LIMIT 20`);
   const items = (all.some((i) => i.lang === lang) ? all.filter((i) => i.lang === lang) : all).slice(0, 10); // no items in this language: show the Uzbek ones
   if (!items.length) return null;
-  const found = await db.translation.findMany({ where: { articleId: { in: items.flatMap((i) => (i.articleId ? [i.articleId] : [])) }, article: visible() }, select: { articleId: true, slug: true, lang: true } });
+  const found = await db.rows<{ articleId: number; slug: string; lang: string }>(sql`SELECT t."articleId", t."slug", t."lang"::text AS lang FROM "Translation" t JOIN "Article" a ON a."id" = t."articleId" WHERE t."articleId" = ANY(${sql.ints(items.flatMap((i) => (i.articleId ? [i.articleId] : [])))}) AND ${visible()}`);
   const links = found.filter((x) => x.lang === lang || !found.some((y) => y.articleId === x.articleId && y.lang === lang)).sort((a, b) => Number(b.lang === lang) - Number(a.lang === lang));
   const chars = items.reduce((n, i) => n + i.text.length, 0), moving = chars > 70, dur = Math.max(24, Math.round(chars * 0.32));
   const Row = ({ dup }: { dup?: boolean }) => (

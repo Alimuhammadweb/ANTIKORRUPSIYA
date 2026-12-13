@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { User } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { manageableRoles } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -12,7 +13,7 @@ import { createUser } from "./actions";
 
 export default async function Users({ searchParams }: { searchParams: Promise<{ e?: string; ok?: string }> }) {
   const me = await requirePerm("users.manage"); const { t, lang } = await adminT(); const sp = await searchParams;
-  const rows = await db.user.findMany({ orderBy: [{ active: "desc" }, { role: "desc" }, { name: "asc" }], include: { _count: { select: { articles: true } } } }), roles = manageableRoles(me.role);
+  const rows = (await db.rows<User & { n: number }>(sql`SELECT x.*, (SELECT count(*) FROM "Article" a WHERE a."authorId" = x."id") AS n FROM "User" x ORDER BY x."active" DESC, x."role" DESC, x."name" ASC, x."id"`)).map(({ n, ...r }) => ({ ...r, _count: { articles: n } })), roles = manageableRoles(me.role);
   return (
     <div className="max-w-4xl"><PageHead title={t("nav_users")} /><Flash sp={sp} />
       <Card className="mb-6"><CardHeader>{t("new_user")}</CardHeader><CardBody>

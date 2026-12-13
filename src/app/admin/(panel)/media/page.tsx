@@ -1,6 +1,6 @@
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Media } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { fmtDate, fmtSize, type L } from "@/lib/i18n";
@@ -13,8 +13,8 @@ import { Input, Select } from "@/components/ui/field";
 const PER = 24;
 export default async function Library({ searchParams }: { searchParams: Promise<{ q?: string; kind?: string; page?: string; e?: string; ok?: string }> }) {
   await requirePerm("media.upload"); const { t, lang } = await adminT(); const sp = await searchParams, q = (sp.q ?? "").trim().slice(0, 100), page = Math.max(1, Number(sp.page) || 1);
-  const where: Prisma.MediaWhereInput = { ...(["IMAGE", "VIDEO", "DOCUMENT"].includes(sp.kind ?? "") ? { kind: sp.kind as "IMAGE" } : {}), ...(q ? { OR: ["filename", "caption", "alt", "credit"].map((f) => ({ [f]: { contains: q, mode: "insensitive" as const } })) } : {}) };
-  const [items, total] = await Promise.all([db.media.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * PER, take: PER }), db.media.count({ where })]);
+  const like = sql.contains(q), where = sql.and([["IMAGE", "VIDEO", "DOCUMENT"].includes(sp.kind ?? "") ? sql`"kind" = ${sp.kind}` : null, q ? sql`("filename" ILIKE ${like} OR "caption" ILIKE ${like} OR "alt" ILIKE ${like} OR "credit" ILIKE ${like})` : null]);
+  const [items, total] = await Promise.all([db.rows<Media>(sql`SELECT * FROM "Media" WHERE ${where} ORDER BY "createdAt" DESC, "id" DESC LIMIT ${PER} OFFSET ${(page - 1) * PER}`), db.count(sql`SELECT count(*) FROM "Media" WHERE ${where}`)]);
   return (
     <div>
       <PageHead title={t("nav_media")}><MediaUploadButton /></PageHead><Flash sp={sp} />

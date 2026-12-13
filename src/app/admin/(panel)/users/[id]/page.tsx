@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Activity, User } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { canManageRole, manageableRoles } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -13,8 +14,8 @@ import { updateUser, resetPassword } from "../actions";
 
 export default async function UserPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ e?: string; ok?: string }> }) {
   const me = await requirePerm("users.manage"); const { t, lang } = await adminT(); const sp = await searchParams;
-  const u = await db.user.findUnique({ where: { id: Number((await params).id) || 0 } }); if (!u) notFound();
-  const log = await db.activity.findMany({ where: { userId: u.id }, orderBy: { createdAt: "desc" }, take: 30 });
+  const u = await db.maybe<User>(sql`SELECT * FROM "User" WHERE "id" = ${Number((await params).id) || 0}`); if (!u) notFound();
+  const log = await db.rows<Activity>(sql`SELECT * FROM "Activity" WHERE "userId" = ${u.id} ORDER BY "createdAt" DESC, "id" DESC LIMIT 30`);
   const mine = u.id === me.id, manage = canManageRole(me.role, u.role) && !mine, roles = manageableRoles(me.role);
   return (
     <div className="max-w-3xl"><PageHead title={u.name}><Link href="/admin/users" className="text-sm underline">← {t("nav_users")}</Link></PageHead><Flash sp={sp} />

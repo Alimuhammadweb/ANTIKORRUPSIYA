@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "crypto";
-import { Prisma, type Media, type MediaKind } from "@prisma/client";
-import { db } from "./db";
+import { db, sql, isUnique } from "./db";
+import type { Media, MediaKind } from "./types";
+import { assetId, destroyAsset, uploadBuffer } from "./cloudinary";
 import { mediaUrls } from "./blocks";
 import { cleanImage, type ImageMime } from "./image-clean";
 
 const MB = 1024 * 1024;
-// Files are stored in PostgreSQL and uploaded through the application, so the limits are deliberately modest.
+// Files are uploaded through the application and stored in Cloudinary, so the limits are deliberately modest (and under Cloudinary's own free-plan limits for images).
 export const LIMIT: Record<MediaKind, number> = { IMAGE: 10 * MB, VIDEO: 50 * MB, DOCUMENT: 20 * MB };
 export const ALLOWED: Record<string, { kind: MediaKind; ext: string }> = {
   "image/jpeg": { kind: "IMAGE", ext: "jpg" }, "image/png": { kind: "IMAGE", ext: "png" }, "image/webp": { kind: "IMAGE", ext: "webp" },
@@ -46,30 +47,37 @@ export function imageSize(b: Buffer, mime: string): { width: number; height: num
   return null;
 }
 export const cleanName = (s: string) => s.replace(/[\u0000-\u001f\\/]+/g, "").trim().slice(0, 200) || "file";
-/** Public URL of a stored file. The file itself is served from PostgreSQL by GET /api/media/[file]. */
+/** LEGACY public URL (files that were stored in PostgreSQL). New files get their Cloudinary URL in "Media"."path"; this path still resolves for old links (see GET /api/media/[file]). */
 export const mediaPath = (publicId: string, ext: string) => `/api/media/${publicId}.${ext}`;
 
 export type Stored = { media: Media; reused: boolean };
-/** The one way a file enters the library: validate on the server (real type from the bytes, size limit), strip metadata from pictures, store the bytes in PostgreSQL next to their metadata. Identical (cleaned) bytes are stored once. `reused: true` means the row already existed and was NOT created by this call. */
+/** The one way a file enters the library: validate on the server (real type from the bytes, size limit), strip metadata from pictures, upload to Cloudinary,
+ *  then record URL + public_id in PostgreSQL. Identical (cleaned) bytes are stored once. `reused: true` means the row already existed and was NOT created by this call. */
 export async function storeBuffer(buf: Buffer, filename: string, userId?: number | null): Promise<Stored> {
   const mime = sniff(buf), t = mime ? ALLOWED[mime] : null;
   if (!mime || !t) throw new Error("unsupported_type");
   if (buf.length < 1) throw new Error("empty_file");
   if (buf.length > LIMIT[t.kind]) throw new Error("too_large");
   let data = buf, dim = imageSize(buf, mime);
-  if (t.kind === "IMAGE") { // EXIF / GPS / device data never reaches the database: the stored picture is the cleaned one. Video and PDF are stored untouched.
+  if (t.kind === "IMAGE") { // EXIF / GPS / device data never leaves the server: the stored picture is the cleaned one. Video and PDF are stored untouched.
     const c = await cleanImage(buf, mime as ImageMime);
     if (c.data.length > LIMIT.IMAGE) throw new Error("too_large");
     data = c.data; dim = { width: c.width, height: c.height };
   }
   const sha = createHash("sha256").update(data).digest("hex");
-  const dup = await db.media.findUnique({ where: { sha256: sha } }); if (dup) return { media: dup, reused: true };
-  const publicId = randomUUID();
+  const dup = await db.maybe<Media>(sql`SELECT * FROM "Media" WHERE "sha256" = ${sha}`); if (dup) return { media: dup, reused: true };
+  const publicId = randomUUID(), cid = assetId(publicId, t.kind, t.ext);
+  const up = await uploadBuffer(data, { kind: t.kind, publicId: cid }); // a failed upload throws here: nothing has been written to the database yet
   try {
-    const media = await db.media.create({ data: { publicId, path: mediaPath(publicId, t.ext), kind: t.kind, mime, size: data.length, width: dim?.width, height: dim?.height, sha256: sha, filename: cleanName(filename), uploadedById: userId ?? null, file: { create: { data: data as unknown as Uint8Array<ArrayBuffer> } } } });
+    const media = await db.one<Media>(sql`
+      INSERT INTO "Media" ("publicId", "path", "kind", "mime", "size", "width", "height", "sha256", "filename", "uploadedById", "cloudinaryPublicId", "resourceType")
+      VALUES (${publicId}, ${up.url}, ${t.kind}, ${mime}, ${data.length}, ${dim?.width ?? null}, ${dim?.height ?? null}, ${sha}, ${cleanName(filename)}, ${userId ?? null}, ${up.publicId}, ${up.resourceType})
+      RETURNING *`);
     return { media, reused: false };
   } catch (e) {
-    if ((e as { code?: string }).code === "P2002") { const again = await db.media.findUnique({ where: { sha256: sha } }); if (again) return { media: again, reused: true }; } // concurrent upload of the same bytes
+    // The asset must not stay behind without a database row (it would be an invisible orphan that is still billed).
+    await destroyAsset(up.publicId, up.resourceType).catch((err) => console.error("media: orphan cleanup failed", up.publicId, (err as Error).message));
+    if (isUnique(e)) { const again = await db.maybe<Media>(sql`SELECT * FROM "Media" WHERE "sha256" = ${sha}`); if (again) return { media: again, reused: true }; } // concurrent upload of the same bytes
     throw e;
   }
 }
@@ -79,40 +87,53 @@ export async function storeFileDetailed(file: File, userId?: number): Promise<St
   return storeBuffer(Buffer.from(await file.arrayBuffer()), file.name, userId);
 }
 export async function storeFile(file: File, userId?: number): Promise<Media> { return (await storeFileDetailed(file, userId)).media; }
-/** Deleting the row also deletes the bytes (cascade). Callers check usageOf() first. */
-export async function removeMedia(m: Pick<Media, "id">) { await db.media.delete({ where: { id: m.id } }); }
+
+/** Remove the Cloudinary asset of a deleted row. Failure is logged, never thrown: the row is already gone, and an orphan asset is harmless to the site. */
+async function dropAsset(m: Pick<Media, "cloudinaryPublicId" | "resourceType">) {
+  if (!m.cloudinaryPublicId) return; // legacy row: its bytes lived in PostgreSQL and went with the row (cascade)
+  await destroyAsset(m.cloudinaryPublicId, m.resourceType ?? "image").catch((err) => console.error("media: could not delete Cloudinary asset", m.cloudinaryPublicId, (err as Error).message));
+}
+/** Deleting the row (the legacy bytes go with it by cascade) and then the Cloudinary asset. Callers check usageOf() first. */
+export async function removeMedia(m: Pick<Media, "id">) {
+  const row = await db.maybe<Media>(sql`DELETE FROM "Media" WHERE "id" = ${m.id} RETURNING *`);
+  if (row) await dropAsset(row);
+}
 /**
  * Rollback helper for a request that failed after storing files. `ids` must be ONLY the rows this request created (storeBuffer reported reused: false);
  * a row that already existed is never passed in. Even so, each row is locked and checked again inside one transaction and is deleted only when nothing
- * references it (cover, album, article body): a concurrent request that reused the same bytes keeps its file.
+ * references it (cover, album, article body): a concurrent request that reused the same bytes keeps its file. Cloudinary assets are removed after commit.
  */
 export async function removeCreatedMedia(ids: number[]): Promise<{ removed: number[]; kept: number[] }> {
   const uniq = [...new Set(ids)].filter((n) => Number.isInteger(n) && n > 0), removed: number[] = [], kept: number[] = [];
   if (!uniq.length) return { removed, kept };
-  await db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: number; path: string }[]>`SELECT "id", "path" FROM "Media" WHERE "id" IN (${Prisma.join(uniq)}) ORDER BY "id" FOR UPDATE`; // the lock waits for a reference that is being written right now
+  const gone: Media[] = [];
+  await db.tx(async (tx) => {
+    const rows = await tx.rows<Media>(sql`SELECT * FROM "Media" WHERE "id" = ANY(${sql.ints(uniq)}) ORDER BY "id" FOR UPDATE`); // the lock waits for a reference that is being written right now
     for (const m of rows) {
-      const album = await tx.articleImage.count({ where: { mediaId: m.id } }), cover = await tx.article.count({ where: { coverId: m.id } });
-      const body = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "Translation" WHERE strpos("blocks"::text, ${m.path}) > 0`;
-      if (album + cover + (body[0]?.n ?? 0) > 0) { kept.push(m.id); continue; }
-      await tx.media.delete({ where: { id: m.id } }); removed.push(m.id);
+      const album = await tx.count(sql`SELECT count(*) FROM "ArticleImage" WHERE "mediaId" = ${m.id}`), cover = await tx.count(sql`SELECT count(*) FROM "Article" WHERE "coverId" = ${m.id}`);
+      const body = await tx.count(sql`SELECT count(*) FROM "Translation" WHERE strpos("blocks"::text, ${m.path}) > 0`);
+      if (album + cover + body > 0) { kept.push(m.id); continue; }
+      await tx.exec(sql`DELETE FROM "Media" WHERE "id" = ${m.id}`); removed.push(m.id); gone.push(m);
     }
-  }, { timeout: 15_000 });
+  });
+  for (const m of gone) await dropAsset(m);
   return { removed, kept };
 }
 
 export type Usage = { id: number; title: string; where: string; status: string }[];
 /** Everything that references this file: covers, albums and links inside article bodies. */
 export async function usageOf(m: Pick<Media, "id" | "path">): Promise<Usage> {
+  type A = { id: number; status: string; title: string | null };
+  const title = sql`(SELECT t."title" FROM "Translation" t WHERE t."articleId" = a."id" ORDER BY t."id" LIMIT 1)`;
   const [covers, albums, bodies] = await Promise.all([
-    db.article.findMany({ where: { coverId: m.id }, select: { id: true, status: true, translations: { select: { title: true }, take: 1 } } }),
-    db.articleImage.findMany({ where: { mediaId: m.id }, select: { article: { select: { id: true, status: true, translations: { select: { title: true }, take: 1 } } } } }),
-    db.$queryRaw<{ articleId: number; title: string; blocks: unknown; status: string }[]>`
-      SELECT t."articleId", t."title", t."blocks", a."status"::text AS status FROM "Translation" t JOIN "Article" a ON a."id" = t."articleId" WHERE strpos(t."blocks"::text, ${m.path}) > 0`,
+    db.rows<A>(sql`SELECT a."id", a."status"::text AS status, ${title} AS title FROM "Article" a WHERE a."coverId" = ${m.id}`),
+    db.rows<A>(sql`SELECT a."id", a."status"::text AS status, ${title} AS title FROM "ArticleImage" i JOIN "Article" a ON a."id" = i."articleId" WHERE i."mediaId" = ${m.id}`),
+    db.rows<{ articleId: number; title: string; blocks: unknown; status: string }>(sql`
+      SELECT t."articleId", t."title", t."blocks", a."status"::text AS status FROM "Translation" t JOIN "Article" a ON a."id" = t."articleId" WHERE strpos(t."blocks"::text, ${m.path}) > 0`),
   ]);
   const r: Usage = [];
-  covers.forEach((a) => r.push({ id: a.id, title: a.translations[0]?.title ?? `#${a.id}`, where: "cover", status: a.status }));
-  albums.forEach(({ article: a }) => r.push({ id: a.id, title: a.translations[0]?.title ?? `#${a.id}`, where: "album", status: a.status }));
+  covers.forEach((a) => r.push({ id: a.id, title: a.title ?? `#${a.id}`, where: "cover", status: a.status }));
+  albums.forEach((a) => r.push({ id: a.id, title: a.title ?? `#${a.id}`, where: "album", status: a.status }));
   bodies.filter((b) => mediaUrls(b.blocks).includes(m.path)).forEach((b) => r.push({ id: b.articleId, title: b.title, where: "body", status: b.status }));
   return r;
 }

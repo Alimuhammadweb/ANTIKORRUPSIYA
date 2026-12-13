@@ -1,7 +1,7 @@
 "use server";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
 import { requirePerm } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { saveArticleCore, changeStatusCore, type Outcome } from "@/lib/article-save";
@@ -20,11 +20,11 @@ export async function unlinkTranslation(f: FormData) { return finish(await unlin
 
 export async function deleteArticle(f: FormData) {
   const u = await requirePerm("article.delete"); const id = Number(f.get("articleId")), list = "/admin/articles";
-  const a = await db.article.findUnique({ where: { id }, include: { translations: { select: { title: true }, take: 1 } } });
+  const a = await db.maybe<{ title: string | null }>(sql`SELECT (SELECT t."title" FROM "Translation" t WHERE t."articleId" = a."id" ORDER BY t."id" LIMIT 1) AS title FROM "Article" a WHERE a."id" = ${id}`);
   if (!a) return bounce(list, "not_found");
-  try { await db.article.delete({ where: { id } }); } catch (e) { console.error("deleteArticle failed", e); return bounce(list, "delete_failed"); } // cascades translations, album, views, home picks, Telegram marker; breaking-news links are cleared
-  if (await db.article.count({ where: { id } })) return bounce(list, "delete_failed"); // verify it is really gone
-  await logActivity(u.id, `deleted post "${a.translations[0]?.title ?? id}"`, id);
+  try { await db.exec(sql`DELETE FROM "Article" WHERE "id" = ${id}`); } catch (e) { console.error("deleteArticle failed", e); return bounce(list, "delete_failed"); } // cascades translations, album, views, home picks, Telegram marker; breaking-news links are cleared
+  if (await db.count(sql`SELECT count(*) FROM "Article" WHERE "id" = ${id}`)) return bounce(list, "delete_failed"); // verify it is really gone
+  await logActivity(u.id, `deleted post "${a.title ?? id}"`, id);
   revalidatePath(list); revalidatePath("/admin");
   return bounce(list, "deleted", "ok");
 }

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import type { Article, Category, HomeSection, HomePick } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { loc } from "@/lib/i18n";
@@ -13,9 +15,18 @@ import { saveSection, moveSection, addCategorySection, removeSection, addPick, r
 export default async function Homepage({ searchParams }: { searchParams: Promise<{ s?: string; q?: string; e?: string; ok?: string }> }) {
   await requirePerm("homepage.manage"); const { t, lang } = await adminT(); const sp = await searchParams, sid = Number(sp.s) || 0, q = (sp.q ?? "").trim().slice(0, 100);
   const [secs, cats, cands] = await Promise.all([
-    db.homeSection.findMany({ orderBy: [{ sortOrder: "asc" }, { id: "asc" }], include: { category: true, picks: { orderBy: { position: "asc" }, include: { article: { select: { id: true, status: true, translations: { select: { title: true }, take: 1 } } } } } } }),
-    db.category.findMany({ where: { active: true }, orderBy: { order: "asc" } }),
-    sid ? db.article.findMany({ where: { status: "PUBLISHED", ...(q ? { translations: { some: { title: { contains: q, mode: "insensitive" } } } } : {}) }, orderBy: { publishedAt: "desc" }, take: 8, include: { translations: { select: { title: true }, take: 1 } } }) : [],
+    (async () => {
+      const rows = await db.rows<HomeSection>(sql`SELECT * FROM "HomeSection" ORDER BY "sortOrder" ASC, "id" ASC`);
+      const [cs, picks] = await Promise.all([
+        db.rows<Category>(sql`SELECT * FROM "Category" WHERE "id" = ANY(${sql.ints(rows.flatMap((r) => (r.categoryId ? [r.categoryId] : [])))})`),
+        db.rows<HomePick & { status: string }>(sql`SELECT p.*, a."status"::text AS status FROM "HomePick" p JOIN "Article" a ON a."id" = p."articleId" WHERE p."sectionId" = ANY(${sql.ints(rows.map((r) => r.id))}) ORDER BY p."position" ASC, p."id" ASC`),
+      ]);
+      const withTitles = await slimTranslations([...new Set(picks.map((p) => p.articleId))].map((id) => ({ id })), { take: 1 });
+      const title = new Map(withTitles.map((x) => [x.id, x.translations]));
+      return rows.map((r) => ({ ...r, category: cs.find((c) => c.id === r.categoryId) ?? null, picks: picks.filter((p) => p.sectionId === r.id).map((p) => ({ ...p, article: { id: p.articleId, status: p.status, translations: title.get(p.articleId) ?? [] } })) }));
+    })(),
+    db.rows<Category>(sql`SELECT * FROM "Category" WHERE "active" ORDER BY "order" ASC, "id" ASC`),
+    sid ? db.rows<Article>(sql`SELECT a.* FROM "Article" a WHERE a."status" = 'PUBLISHED' ${q ? sql`AND EXISTS (SELECT 1 FROM "Translation" t WHERE t."articleId" = a."id" AND t."title" ILIKE ${sql.contains(q)})` : sql``} ORDER BY a."publishedAt" DESC, a."id" DESC LIMIT 8`).then((r) => slimTranslations(r, { take: 1 })) : Promise.resolve([] as (Article & { translations: { title: string }[] })[]),
   ]);
   const used = new Set(secs.flatMap((s) => (s.categoryId ? [s.categoryId] : [])));
   return (

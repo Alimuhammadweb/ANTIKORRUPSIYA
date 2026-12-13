@@ -1,28 +1,43 @@
 # ANTIKORRUPSIYA
 
 Multilingual (Uzbek Cyrillic · English · Russian) anti-corruption media platform: public news site + private newsroom CMS.
-Next.js App Router · React · TypeScript · Tailwind CSS 4 · PostgreSQL · Prisma · TipTap.
+Next.js App Router · React · TypeScript · Tailwind CSS 4 · PostgreSQL (Neon, plain SQL through `pg`) · Cloudinary · TipTap.
 
 ## Run it locally
 
 ```bash
-cp .env.example .env            # fill DATABASE_URL, BOT_API_SECRET, SEED_ADMIN_*
+cp .env.example .env            # fill DATABASE_URL, CLOUDINARY_URL, BOT_API_SECRET, SEED_ADMIN_*
 npm install
-npx prisma generate
-npx prisma migrate deploy       # applies prisma/migrations (or: npm run db:push)
+npm run db:migrate              # applies db/migrations/*.sql (see "Database" below)
 SEED_DEMO=1 npm run db:seed     # categories, homepage sections, first Super Admin (+ 3 demo articles)
 npm run dev                     # http://localhost:3000  ·  admin: /admin
 ```
 Checks: `npm run typecheck && npm run lint && npm test && npm run build`
 
-## Deploy
-1. Create a PostgreSQL database; set `DATABASE_URL`. Run `npx prisma migrate deploy` and `npm run db:seed` once.
-2. Storage: **PostgreSQL only.** Uploaded images, video and PDFs are stored as `BYTEA` (`MediaFile.data`) in the same database and served by `GET /api/media/<id>.<ext>`. There is no S3/R2/Blob/local-disk storage and nothing to configure besides `DATABASE_URL`.
-   Upload limits (`src/lib/media.ts`): image 10 MB, video 50 MB, PDF 20 MB. Uploads pass through the application, so the host's request-body limit also applies (Vercel serverless functions accept about 4.5 MB per request; self-hosted Node has no such limit).
-   Upgrading a database that already has files on external storage: run `npx prisma migrate deploy`, then `npm run media:import` once (downloads each old file by its stored URL into PostgreSQL and rewrites the URLs in articles). Do not shut the old storage down before it reports `0 failed`.
-3. Set `SITE_URL`, `BOT_API_SECRET`, `CRON_SECRET`. `vercel.json` calls `/api/cron/publish` every 5 minutes (needs a plan that allows it; any scheduler can call it with `Authorization: Bearer $CRON_SECRET`).
-   Due scheduled articles are also treated as visible by the public site, so readers never wait for the job.
-4. Telegram: the bot (separate project) talks to two routes, both with `Authorization: Bearer $BOT_API_SECRET`: `GET /api/bot/categories` (active categories: `id`, `key`, `name`, `slug`, `names{uz,en,ru}`, `slugs{…}`) and `POST /api/bot/posts` (multipart; see the header of `src/app/api/bot/posts/route.ts`). Every request also needs `X-Telegram-User-Id`, which must be listed in `TELEGRAM_ADMIN_IDS` on the server (an empty list denies everyone; the check is independent of the bot's own list). Posts are written in Uzbek Cyrillic only, saved as `PUBLISHED` and are public at once (no approval step); the response carries `status`, `title`, `path` and `url`. An unknown or inactive `category` key is refused with 422 `unknown_category` (nothing is stored). Resending the same post (same `Idempotency-Key`) never creates a duplicate. Vercel limits a request body to 4.5 MB, so keep the total size of the images in one request below that.
+## Architecture
+* **Database: Neon PostgreSQL through `pg` (node-postgres), no ORM.** Every query is hand-written SQL built with the `sql` template tag (`src/lib/sql.ts`): values can only travel as bound parameters (`$1, $2 ...`), never inside the statement text, so SQL injection through values is impossible; the few non-value tokens (ORDER BY direction, a whitelisted column) go through `sql.raw()`, which refuses anything but a plain identifier. `src/lib/db.ts` holds the pool (lazy, one per process, `max` 5), `db.rows / maybe / one / exec / count` and `db.tx(fn)` (BEGIN/COMMIT/ROLLBACK on one connection). It is written for Neon's **pooled** (PgBouncer, transaction mode) endpoint: no named prepared statements, no session state, no session-level locks. Use the `-pooler` connection string as `DATABASE_URL`.
+* **Media: Cloudinary.** The server validates the real file type and size, strips EXIF/GPS from pictures, uploads to Cloudinary (`antikorr/<uuid>`), and stores in PostgreSQL only the public URL (`Media.path`) and what is needed to delete it (`Media.cloudinaryPublicId`, `Media.resourceType`). Deleting a file removes the row and then the Cloudinary asset; a failed request removes only what it created. `src/lib/cloudinary.ts` is the only code that talks to Cloudinary.
+* **Telegram bot: unchanged contract.** `GET /api/bot/categories`, `POST /api/bot/posts` (multipart, `Authorization: Bearer $BOT_API_SECRET`, idempotency key, albums). Posts are published immediately; there is no approval step. Scheduled articles are published by `/api/cron/publish`.
+
+## Database
+* Schema = `db/migrations/*.sql`, applied in file-name order by `npm run db:migrate` (`scripts/migrate.ts`). `npm run db:status` shows what is applied / pending and writes nothing.
+* **A database that Prisma created is adopted, not rebuilt:** its `_prisma_migrations` history is recognised, the four Prisma migrations are recorded as already applied (no SQL is run for them), and only the new additive migration `20261212000000_cloudinary_pg` runs: two nullable `Media` columns, one unique index, and `DEFAULT` on four `updatedAt` columns. No table, column or row is dropped, renamed or rewritten. A database with tables but no migration history at all makes the script stop instead of guessing. Prisma's own `_prisma_migrations` table is left in place.
+* Prefer Neon's direct connection for migrations: set `DATABASE_URL_UNPOOLED` (used by the migrate script only, when present).
+* `"updatedAt"` is now maintained by the code (Prisma did it implicitly). It changes when an article's content / status / labels change, **not** on page views or trending re-ordering (Prisma moved it on every write, which made every viewed article look "edited").
+
+## Deploy / move an existing production system to this version
+1. **Back up the database first** (Neon: create a branch or snapshot, or `pg_dump`). Nothing below deletes data, but you should be able to go back.
+2. Set the environment variables (`.env.example`): `DATABASE_URL` (pooled), `CLOUDINARY_URL`, `SITE_URL`, `BOT_API_SECRET`, `TELEGRAM_ADMIN_IDS`, `CRON_SECRET`.
+3. `npm run db:status`, then `npm run db:migrate`.
+4. Move the existing files to Cloudinary. Until you do, the site keeps serving them from PostgreSQL exactly as before:
+   * `npm run media:migrate` is a **dry run** (lists what would be uploaded and cleaned, uploads nothing);
+   * `npm run media:migrate -- --apply` uploads each file, switches `Media.path` to the Cloudinary URL, saves `cloudinaryPublicId`, and replaces the old `/api/media/...` URL inside article bodies and site settings. Pictures that still carry EXIF/GPS are cleaned on the way (what `media:sanitize` used to do). Safe to stop and to re-run; a file whose bytes no longer match its recorded SHA-256 is reported and skipped, never uploaded blindly. Add `--limit=20` to go in small steps;
+   * `npm run media:migrate -- --verify` checks the result (every row switched, no old URL left in article bodies, every Cloudinary URL answers with the right size).
+   * Old `/api/media/<uuid>.<ext>` URLs keep working: for migrated files they answer with a permanent redirect to Cloudinary.
+   * The original bytes stay in `"MediaFile"` and are **not** touched. When `--verify` is clean and you have a backup you may free that space yourself (`DROP TABLE "MediaFile";`); nothing in this repository drops it for you. The code reads it only for files that are not migrated yet.
+5. Upload limits (`src/lib/media.ts`): image 10 MB, video 50 MB, PDF 20 MB; your Cloudinary plan's limits also apply, and **PDF delivery must be enabled in the Cloudinary account** (Settings -> Security -> "PDF and ZIP files delivery") or PDFs will not open. Uploads still pass through the application, so the host's request-body limit applies too (Vercel functions accept about 4.5 MB per request).
+6. `vercel.json` calls `/api/cron/publish` (any scheduler can call it with `Authorization: Bearer $CRON_SECRET`). Due scheduled articles are also treated as visible by the public site, so readers never wait for the job.
+7. Telegram: the bot (separate project) talks to `GET /api/bot/categories` and `POST /api/bot/posts` (multipart), both with `Authorization: Bearer $BOT_API_SECRET`. The contract is unchanged; see `src/app/api/bot/posts/route.ts`.
 
 ## Roles (all checked on the server: `src/lib/permissions.ts`, `src/lib/workflow.ts`)
 Journalist (create/edit own drafts, upload, translate, submit; may publish own only if an admin ticks "may publish") · Editor (review, approve/reject, publish, schedule, Trending, announcements, analytics) · Administrator (+ homepage, breaking news, categories/tags, media deletion, staff below Administrator) · Super Admin (+ all staff/roles, platform settings). No self-escalation; the last active Super Admin cannot be demoted or disabled.
@@ -31,8 +46,7 @@ Journalist (create/edit own drafts, upload, translate, submit; may publish own o
 `src/lib` pure logic + server helpers · `src/app/[lang]` public site · `src/app/admin` CMS · `src/app/api` upload / bot / cron / view / switch · `tests` unit tests.
 
 ## Known limits (read this)
-* Everything below was written in an environment where Prisma's engine download was blocked, so `prisma generate`, `migrate`, `next build` and the app itself **were not run there**. See the checklist for exactly what was verified.
-* `prisma/migrations/20261121000000_init/migration.sql` was written by hand to match `schema.prisma` and applied successfully to PostgreSQL 16. Confirm with `npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url <url> --exit-code` (should report no difference); if it does, run `prisma migrate dev` once to regenerate.
+* This version (PostgreSQL through `pg`, Cloudinary) was verified as described in `MIGRATION-REPORT.md`: build, type check, lint, tests against PostgreSQL 16, a rehearsal of the production migration on a Prisma-era database, and live HTTP checks. Cloudinary itself and Neon itself were **not** reachable from the build environment: the Cloudinary SDK ran against a local server that speaks (and signature-checks) its upload/destroy API, and PostgreSQL was a local 16.x. Run `npm run media:migrate` (dry run) and `-- --verify` on your real accounts.
 * UI primitives in `src/components/ui` are hand-written shadcn-style components (not generated with the shadcn CLI).
 
 ---
@@ -44,10 +58,10 @@ Journalist (create/edit own drafts, upload, translate, submit; may publish own o
 | 1 | Public site works without login | COMPLETE (written) | no auth in `[lang]` routes. Not run in a browser. |
 | 2 | Admin restricted to staff | COMPLETE (written) | middleware + `requirePerm` in every page/action/API; login rate-limited. Not run. |
 | 3 | Four roles work | COMPLETE (written) | permission matrix + workflow + user rules: **unit tests Run, passing (16 total)** |
-| 4 | Public pages use real DB content | COMPLETE (written) | no hardcoded articles; not run against a live DB via Prisma |
+| 4 | Public pages use real DB content | COMPLETE | no hardcoded articles; every public and admin route was requested against a migrated PostgreSQL database (no server errors) |
 | 5 | Every admin section functional | COMPLETE (written) | dashboard, articles, preview, media, homepage, breaking, categories, tags, staff, trending, announcements, analytics, Telegram, activity, settings. Not run. |
 | 6 | Editor supports all blocks | COMPLETE (written) | paragraph, headings, bold/italic, lists, quote, link, divider, image (alt/caption/credit), gallery (add/remove/reorder/captions), video (upload or URL), document, table. Body sanitiser (`cleanDoc`) **Run in tests**. Editor UI itself not run in a browser. |
-| 7 | Media stored in PostgreSQL | see verification notes | Upload API -> server-side type/size validation -> `BYTEA` in PostgreSQL, SHA-256 de-duplication, served by `/api/media/<id>.<ext>` with Range support. |
+| 7 | Media stored in Cloudinary | COMPLETE | Upload API -> server-side type/size validation -> EXIF stripped -> Cloudinary; URL + `public_id` in PostgreSQL, SHA-256 de-duplication. Legacy `/api/media/<id>.<ext>` redirects (or, for not-yet-migrated files, serves the old PostgreSQL bytes with Range support). |
 | 8 | Homepage & Breaking News controlled from admin | COMPLETE (written) | "Preview" opens the live pages (saved config is live immediately; there is no separate unsaved-draft preview). |
 | 9 | Categories & tags fully manageable | COMPLETE (written) | localized names/slugs/descriptions; delete refused while articles use a category. |
 | 10 | Staff & permissions manageable | COMPLETE (written) | rules Run in unit tests. |
@@ -55,12 +69,11 @@ Journalist (create/edit own drafts, upload, translate, submit; may publish own o
 | 12 | Announcement expiry | COMPLETE (written) | hidden from public queries after `expiresAt`, kept in DB/admin. |
 | 13 | Analytics from real data | COMPLETE (written) | SQL **Run on PostgreSQL 16** (daily series, top articles/categories). Charts not rendered. Referrer/device traffic stats are intentionally not collected (privacy). |
 | 14 | Three languages everywhere | COMPLETE (written) | public + admin dictionaries; **tests Run**: all keys/placeholders present in uz/en/ru, every used key exists. Content quality of translations needs a native review. |
-| 15 | Telegram submissions with media & review | COMPLETE (written) | idempotent, albums, same PostgreSQL media storage. Bot images are posted to the function (Telegram-sized, limit 10); not tested with the real bot. |
+| 15 | Telegram submissions with media & review | COMPLETE (written) | idempotent, albums, same Cloudinary media storage. Bot images are posted to the function (Telegram-sized, limit 10); not tested with the real bot. |
 | 16 | SEO & sitemap | COMPLETE (written) | metadata, canonical, hreflang, OG, JSON-LD, sitemap (published only), robots, `X-Robots-Tag` on admin/api. |
 | 17 | No placeholders | COMPLETE (written) | see "Data model" note below for design deviations. |
-| 18 | Passes all tests executable here | COMPLETE | Run: 16 unit tests pass; ESLint 0 errors/0 warnings; TypeScript check clean **against a loose stand-in for the Prisma types** (so Prisma-typed query mistakes are not caught); migration SQL applies on PostgreSQL 16; search / rate-limit / analytics / usage SQL verified. |
-| — | `prisma generate`, schema validate, `migrate`, **production build**, API/workflow tests against a DB | **NOT COMPLETE** | blocked here (Prisma engine host unreachable). Run the commands above locally. |
-| — | Browser journeys (visitor / journalist / editor / admin) | **NOT COMPLETE** | not executed; the app was never started here. |
+| 18 | Passes all tests executable here | COMPLETE | `npm run typecheck`, `npm run lint`, `npm test` (PostgreSQL 16, also under UTC, Asia/Tashkent and America/Los_Angeles server time zones) and `npm run build` all pass. See `MIGRATION-REPORT.md`. |
+| — | Browser journeys (visitor / journalist / editor / admin) | **NOT COMPLETE** | pages were fetched over HTTP (status + content); no browser session, no clicking through forms. |
 
 ### Data-model notes (deviations from the spec's wording)
 Roles/permissions are a code matrix (not tables). Category/tag translations are `{uz,en,ru}` JSON fields on the row. Article galleries live as a block inside the TipTap document (`ArticleImage` holds the ordered photo album used by Telegram posts); there is no separate Gallery table. Daily analytics are `ArticleView` rows (per article per day).
@@ -91,14 +104,14 @@ The whole frontend (public site **and** newsroom CMS) shares one design system; 
 - Header banner: `public/brand/header-banner.webp` (top right of the desktop header).
 
 ## Stage 1 security fixes (B1, B5, X1, X2)
-* **X1 – picture metadata.** Every JPEG/PNG/WebP is re-encoded with `sharp` before it is stored in PostgreSQL: EXIF/GPS/device data, XMP, IPTC and PNG text chunks are removed, orientation is applied to the pixels, the colour profile is kept. Video and PDF are stored untouched. Run `npm install` (adds `sharp`).
-  Old pictures: `npm run media:sanitize` is a **dry run**. To clean: `npm run media:sanitize -- --apply --backup-dir=./media-backup` (originals saved first; URLs and article links never change; nothing is deleted). Afterwards purge the CDN cache for `/api/media/*` (old URLs were cached as immutable).
+* **X1 – picture metadata.** Every JPEG/PNG/WebP is re-encoded with `sharp` before it is uploaded to Cloudinary: EXIF/GPS/device data, XMP, IPTC and PNG text chunks are removed, orientation is applied to the pixels, the colour profile is kept. Video and PDF are stored untouched. Run `npm install` (adds `sharp`).
+  Old pictures: `npm run media:migrate -- --apply` cleans any picture that still carries metadata while moving it to Cloudinary (the original bytes stay untouched in `"MediaFile"`). The old `media:sanitize` and `media:import` scripts are gone: both worked on bytes stored in PostgreSQL and are replaced by `media:migrate`.
 * **B1** the Telegram bot only removes files created by the failing request, and only if nothing references them. **B5** every new-article form has its own key (`formKey`), the title no longer decides anything. **X2** the "Publish" button follows `checkTransition` on the server. Logic: `src/lib/article-save.ts`.
-* **Tests:** `npm test` runs the unit tests. Database tests (B1, B5, X1, X2) run only when `TEST_DATABASE_URL` points to a throw-away PostgreSQL database with the migrations applied (never your real `DATABASE_URL`): `TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/antikorrupsiya_test npm test`
+* **Tests:** `npm test` runs the unit tests. Database tests (B1, B5, X1, X2, Cloudinary storage, SQL layer, media migration) run only when `TEST_DATABASE_URL` points to a throw-away PostgreSQL database with the migrations applied (never your real `DATABASE_URL`): `TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/antikorrupsiya_test npm test`
 
 ## Navigation, rubrics, editorial sections and special projects (stage 3)
 
-- Apply the migrations (`npx prisma migrate deploy`, after a database backup), then create the 15 rubrics and the 5 editorial sections:
+- Apply the migrations (`npm run db:migrate`, after a database backup), then create the 15 rubrics and the 5 editorial sections:
   `npm run db:seed:nav` — safe on a live database and safe to repeat: rows are matched by their unique `key`, only missing languages/slugs are filled, nothing is overwritten, deactivated or deleted. Older categories stay as they are (they are reachable from "All rubrics").
 - Menu: Home · Latest reports · Most read · Trending topics · Investigation · Public appeals · Fact-check · **Rubrics** (collapsible, 15) · **More** (Official relations, "Natija bor!", Photo & video, Announcements, Special projects, About, Contact). Below 1280px the three editorial sections move into "More". A section appears in the menu only once it exists in the database.
 - Routes: `/{lang}/section/{slug}`, `/{lang}/projects`, `/{lang}/project/{slug}`, `/{lang}/photo-video`, `/{lang}/about`, `/{lang}/contact`; `/{lang}/investigations` redirects to the investigation section.

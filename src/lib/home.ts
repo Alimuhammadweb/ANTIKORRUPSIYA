@@ -1,33 +1,37 @@
-import type { HomeKind, Prisma } from "@prisma/client";
-import { db } from "./db";
-import { byIds, listArticles, popular, type Item } from "./queries";
+import { db, sql, type Sql } from "./db";
+import type { HomeKind } from "./types";
+import { byIds, listArticles, popular, F, ALL, type Item } from "./queries";
 import type { L } from "./i18n";
 
 export const DEFAULT_SECTIONS: { kind: HomeKind; count: number }[] = [
   { kind: "HERO", count: 1 }, { kind: "SECONDARY", count: 4 }, { kind: "LATEST", count: 8 }, { kind: "POPULAR", count: 5 }, { kind: "TRENDING", count: 5 },
   { kind: "INVESTIGATIONS", count: 3 }, { kind: "MEDIA", count: 4 }, { kind: "ANNOUNCEMENTS", count: 4 },
 ];
-const FORMAT: Partial<Record<HomeKind, Prisma.ArticleWhereInput>> = {
-  INVESTIGATIONS: { format: "INVESTIGATION" }, MEDIA: { format: { in: ["VIDEO", "INTERVIEW"] } }, ANNOUNCEMENTS: { format: "ANNOUNCEMENT" }, TRENDING: { trending: true },
+const FORMAT: Partial<Record<HomeKind, Sql>> = {
+  INVESTIGATIONS: F.format("INVESTIGATION"), MEDIA: F.formats(["VIDEO", "INTERVIEW"]), ANNOUNCEMENTS: F.format("ANNOUNCEMENT"), TRENDING: F.trending,
 };
 export type HomeBlock = { id: number; kind: HomeKind; categoryId: number | null; category: { id: number; key: string; names: unknown; slugs: unknown } | null; items: Item[] };
 
 async function auto(kind: HomeKind, categoryId: number | null, lang: L, count: number, exclude: number[]): Promise<Item[]> {
-  const notIn: Prisma.ArticleWhereInput = exclude.length ? { id: { notIn: exclude } } : {};
   if (kind === "POPULAR") { // this week's most read first; a short list is completed from the all-time most read
     const fresh = (items: Item[], skip: number[]) => items.filter((a) => !skip.includes(a.id));
     const recent = fresh((await popular(lang, 7, 1, count + exclude.length)).items, exclude).slice(0, count);
     const ever = recent.length < count ? fresh((await popular(lang, 0, 1, count * 2 + exclude.length)).items, [...exclude, ...recent.map((a) => a.id)]) : [];
     const items = [...recent, ...ever].slice(0, count); return items.length ? items : (await popular(lang, 0, 1, count)).items;
   }
-  const extra: Prisma.ArticleWhereInput = { ...(FORMAT[kind] ?? {}), ...(kind === "CATEGORY" && categoryId ? { categoryId } : {}), ...(kind === "HERO" ? { coverId: { not: null } } : {}), ...notIn };
+  const extra = sql.and([FORMAT[kind] ?? ALL, kind === "CATEGORY" && categoryId ? F.category(categoryId) : null, kind === "HERO" ? F.hasCover : null, exclude.length ? F.notIds(exclude) : null]);
   const sort = kind === "TRENDING" ? "trending" : "new";
   const r = await listArticles(lang, extra, { page: 1, sort, take: count });
   return r.items;
 }
 /** Builds the public homepage entirely from the admin configuration and the database. Nothing is hardcoded. */
 export async function loadHome(lang: L): Promise<HomeBlock[]> {
-  const sections = await db.homeSection.findMany({ where: { enabled: true }, orderBy: [{ sortOrder: "asc" }, { id: "asc" }], include: { picks: { orderBy: { position: "asc" } }, category: { select: { id: true, key: true, names: true, slugs: true, active: true } } } });
+  type Row = { id: number; kind: HomeKind; categoryId: number | null; enabled: boolean; sortOrder: number; count: number; manual: boolean };
+  const rows = await db.rows<Row & { cid: number | null; ckey: string | null; cnames: unknown; cslugs: unknown; cactive: boolean | null }>(sql`
+    SELECT s.*, c."id" AS cid, c."key" AS ckey, c."names" AS cnames, c."slugs" AS cslugs, c."active" AS cactive
+    FROM "HomeSection" s LEFT JOIN "Category" c ON c."id" = s."categoryId" WHERE s."enabled" ORDER BY s."sortOrder" ASC, s."id" ASC`);
+  const picks = rows.length ? await db.rows<{ sectionId: number; articleId: number }>(sql`SELECT "sectionId", "articleId" FROM "HomePick" WHERE "sectionId" = ANY(${sql.ints(rows.map((r) => r.id))}) ORDER BY "position" ASC, "id" ASC`) : [];
+  const sections = rows.map((r) => ({ ...r, category: r.cid ? { id: r.cid, key: r.ckey!, names: r.cnames, slugs: r.cslugs, active: !!r.cactive } : null, picks: picks.filter((p) => p.sectionId === r.id) }));
   const used: number[] = [], out: HomeBlock[] = [];
   for (const s of sections) {
     if (s.kind === "CATEGORY" && !s.category?.active) continue;

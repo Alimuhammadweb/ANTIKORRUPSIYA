@@ -1,6 +1,7 @@
 import Link from "next/link";
-import type { Prisma } from "@prisma/client";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { groupBy } from "@/lib/rel";
+import type { SpecialProject, SpecialProjectTranslation } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { adminT } from "@/lib/admin-i18n";
@@ -19,8 +20,13 @@ type SP = { q?: string; status?: string; page?: string; e?: string; ok?: string 
 export default async function Projects({ searchParams }: { searchParams: Promise<SP> }) {
   const u = await requirePerm("article.editAny"); const { t, lang } = await adminT(); const sp = await searchParams;
   const page = Math.max(1, Number(sp.page) || 1), q = (sp.q ?? "").trim().slice(0, 100), status = sp.status === "PUBLISHED" || sp.status === "DRAFT" ? sp.status : undefined;
-  const where: Prisma.SpecialProjectWhereInput = { ...(status ? { status } : {}), ...(q ? { translations: { some: { OR: [{ title: { contains: q, mode: "insensitive" } }, { slug: { contains: q, mode: "insensitive" } }] } } } : {}) };
-  const [rows, total] = await Promise.all([db.specialProject.findMany({ where, orderBy: { id: "desc" }, skip: (page - 1) * PER, take: PER, include: { translations: { select: { lang: true, title: true } }, _count: { select: { articles: true } } } }), db.specialProject.count({ where })]);
+  const like = sql.contains(q), where = sql.and([status ? sql`p."status" = ${status}` : null, q ? sql`EXISTS (SELECT 1 FROM "SpecialProjectTranslation" t WHERE t."projectId" = p."id" AND (t."title" ILIKE ${like} OR t."slug" ILIKE ${like}))` : null]);
+  const [rows0, total] = await Promise.all([
+    db.rows<SpecialProject & { n: number }>(sql`SELECT p.*, (SELECT count(*) FROM "ArticleProject" ap WHERE ap."projectId" = p."id") AS n FROM "SpecialProject" p WHERE ${where} ORDER BY p."id" DESC LIMIT ${PER} OFFSET ${(page - 1) * PER}`),
+    db.count(sql`SELECT count(*) FROM "SpecialProject" p WHERE ${where}`),
+  ]);
+  const trs = rows0.length ? groupBy(await db.rows<Pick<SpecialProjectTranslation, "projectId" | "lang" | "title">>(sql`SELECT "projectId", "lang", "title" FROM "SpecialProjectTranslation" WHERE "projectId" = ANY(${sql.ints(rows0.map((r) => r.id))}) ORDER BY "id"`), (t) => t.projectId) : new Map<number, Pick<SpecialProjectTranslation, "projectId" | "lang" | "title">[]>();
+  const rows = rows0.map(({ n, ...r }) => ({ ...r, translations: trs.get(r.id) ?? [], _count: { articles: n } }));
   const tab = (s: string) => `/admin/projects?${new URLSearchParams({ ...(q ? { q } : {}), ...(s ? { status: s } : {}) })}`;
   return (
     <div>

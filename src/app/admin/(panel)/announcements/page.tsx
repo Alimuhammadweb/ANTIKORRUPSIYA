@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import { slimTranslations } from "@/lib/rel";
+import type { Article } from "@/lib/types";
 import { requirePerm } from "@/lib/auth";
 import { adminT } from "@/lib/admin-i18n";
 import { fmtDateTime, type L } from "@/lib/i18n";
@@ -12,7 +14,7 @@ import { setExpiry } from "./actions";
 
 export default async function Announcements({ searchParams }: { searchParams: Promise<{ e?: string; ok?: string }> }) {
   await requirePerm("announcement.manage"); const { t, lang } = await adminT(); const sp = await searchParams, now = new Date();
-  const rows = await db.article.findMany({ where: { format: "ANNOUNCEMENT" }, orderBy: { createdAt: "desc" }, take: 100, include: { translations: { select: { title: true, lang: true } } } });
+  const rows = await slimTranslations(await db.rows<Article>(sql`SELECT * FROM "Article" WHERE "format" = 'ANNOUNCEMENT' ORDER BY "createdAt" DESC, "id" DESC LIMIT 100`));
   const state = (a: (typeof rows)[number]) => a.status !== "PUBLISHED" && a.status !== "SCHEDULED" ? null : a.expiresAt && a.expiresAt <= now ? "expired" : a.publishedAt && a.publishedAt > now ? "upcoming" : "active";
   return (
     <div>

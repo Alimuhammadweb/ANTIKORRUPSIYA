@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
+import type { Tag } from "@/lib/types";
+import { loadBySlug } from "@/lib/article-load";
 import { isLang, type L } from "@/lib/i18n";
 import { isVisible } from "@/lib/visible";
-import { inc, base, localize } from "@/lib/queries";
+import { base, F, localize, selectItems } from "@/lib/queries";
 import { dec } from "@/lib/slug";
 import { SITE_URL } from "@/lib/settings";
 import { plainText } from "@/lib/blocks";
@@ -15,9 +17,7 @@ import { abs } from "@/lib/seo";
 
 export const dynamic = "force-dynamic";
 type P = { params: Promise<{ lang: string; slug: string }> };
-const withArticle = { article: { include: { cover: true, category: true, tags: true, sections: true, projects: { include: { project: { include: { translations: true } } } }, author: { select: { name: true } }, images: { include: { media: true } }, translations: { select: { lang: true, slug: true, status: true, article: { select: { status: true, publishedAt: true } } } } } } } as const;
-/** The translation with this slug in the visitor's language; otherwise the same slug in the article's original language (articles are written once, normally in Uzbek). */
-const load = async (lang: L, slug: string) => (await db.translation.findUnique({ where: { lang_slug: { lang, slug } }, include: withArticle })) ?? db.translation.findFirst({ where: { slug }, orderBy: { lang: "asc" }, include: withArticle });
+const load = (lang: L, slug: string) => loadBySlug(lang, slug);
 
 export async function generateMetadata({ params }: P): Promise<Metadata> {
   const { lang, slug } = await params; if (!isLang(lang)) return {};
@@ -35,8 +35,8 @@ export default async function ArticlePage({ params }: P) {
   if (tr.lang !== lang) { const mine = tr.article.translations.find((x) => x.lang === lang && x.status === "PUBLISHED" && isVisible(x.article)); if (mine) redirect(hp(lang, `/article/${mine.slug}`)); } // a real translation exists: use it
   const a = tr.article as unknown as FullArticle;
   const a2 = { ...a, translations: tr.article.translations.filter((x) => x.status === "PUBLISHED" && isVisible(x.article)) } as FullArticle;
-  const rel = await db.article.findMany({ where: base(lang, { id: { not: a.id }, OR: [...(a.categoryId ? [{ categoryId: a.categoryId }] : []), ...(a.tags.length ? [{ tags: { some: { id: { in: a.tags.map((x) => x.id) } } } }] : [])] }), orderBy: { publishedAt: "desc" }, take: 3, include: inc(lang) }).then((r) => localize(r, lang));
-  const popularTags = await db.tag.findMany({ where: { articles: { some: base(lang) } }, orderBy: { articles: { _count: "desc" } }, take: 12 });
+  const rel = localize(await selectItems(base(lang, sql.and([F.notId(a.id), sql.or([a.categoryId ? F.category(a.categoryId) : null, a.tags.length ? F.anyTag(a.tags.map((x) => x.id)) : null])])), { orderBy: sql`a."publishedAt" DESC, a."id" DESC`, take: 3 }), lang);
+  const popularTags = await db.rows<Tag>(sql`SELECT g.* FROM "Tag" g JOIN "_ArticleToTag" x ON x."B" = g."id" JOIN "Article" a ON a."id" = x."A" WHERE ${base(lang)} GROUP BY g."id" ORDER BY count(*) DESC, g."id" LIMIT 12`);
   const url = abs(lang, `/article/${tr.slug}`), img = a.cover ? (a.cover.path.startsWith("http") ? a.cover.path : `${SITE_URL}${a.cover.path}`) : undefined;
   const ld = { "@context": "https://schema.org", "@type": "NewsArticle", headline: tr.title.slice(0, 110), description: tr.description || undefined, inLanguage: HREFLANG[tr.lang], mainEntityOfPage: url, datePublished: a.publishedAt?.toISOString(), dateModified: a.updatedAt.toISOString(),
     image: img ? [img] : undefined, author: [{ "@type": "Organization", name: "ANTIKORRUPSIYA" }], publisher: { "@type": "Organization", name: "ANTIKORRUPSIYA", logo: { "@type": "ImageObject", url: `${SITE_URL}/brand/logo.png` } } };

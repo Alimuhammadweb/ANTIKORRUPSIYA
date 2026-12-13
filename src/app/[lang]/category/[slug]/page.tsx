@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { isLang, T, LANGS, loc } from "@/lib/i18n";
-import { listArticles, findCategory, slugOf } from "@/lib/queries";
+import { listArticles, findCategory, slugOf, F } from "@/lib/queries";
 import { dec } from "@/lib/slug";
 import { Grid, PageHeader, Pager } from "@/components/listing";
 import { HREFLANG } from "@/lib/locales";
@@ -18,7 +18,7 @@ export async function generateMetadata({ params }: P): Promise<Metadata> {
 export default async function Category({ params, searchParams }: P) {
   const { lang, slug } = await params; if (!isLang(lang)) notFound();
   const c = await findCategory(lang, dec(slug)); if (!c) notFound();
-  const page = Math.max(1, Number((await searchParams).page) || 1), r = await listArticles(lang, { categoryId: c.id }, { page });
+  const page = Math.max(1, Number((await searchParams).page) || 1), r = await listArticles(lang, F.category(c.id), { page });
   return (
     <main><PageHeader kicker={T[lang].category} title={loc(c.names, lang)} sub={loc(c.descriptions, lang)} />
       <div className="wrap py-10 md:py-14"><Grid items={r.items} lang={lang} empty={T[lang].empty} /><Pager lang={lang} path={hp(lang, `/category/${slugOf(c, lang)}`)} params={{}} page={page} pages={r.pages} /></div></main>

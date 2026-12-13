@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowUpRight, FolderOpen } from "lucide-react";
 import { notFound } from "next/navigation";
-import { db } from "@/lib/db";
+import { db, sql } from "@/lib/db";
 import { isLang, T } from "@/lib/i18n";
-import { base, pickProjectTr, projectVisible } from "@/lib/queries";
+import { base, F, loadProjects, pickProjectTr, projectVisible } from "@/lib/queries";
 import { PageHeader } from "@/components/listing";
 import { alternatesFor } from "@/lib/seo";
 import { hp } from "@/lib/locales";
@@ -15,8 +15,8 @@ export async function generateMetadata({ params }: P): Promise<Metadata> { const
 /** Special projects: series of related articles. A project is listed in a language it has no version for under its Uzbek (or first) version, never silently as another project. */
 export default async function Projects({ params }: P) {
   const { lang } = await params; if (!isLang(lang)) notFound(); const t = T[lang];
-  const projects = await db.specialProject.findMany({ where: projectVisible(), orderBy: [{ publishedAt: "desc" }, { id: "desc" }], include: { cover: true, translations: true } });
-  const counts = await Promise.all(projects.map((p) => db.articleProject.count({ where: { projectId: p.id, article: base(lang) } })));
+  const projects = await loadProjects(projectVisible(), sql`p."publishedAt" DESC, p."id" DESC`);
+  const counts = await Promise.all(projects.map((p) => db.count(sql`SELECT count(*) FROM "Article" a WHERE ${base(lang, F.project(p.id))}`)));
   return (
     <main><PageHeader kicker="ANTIKORRUPSIYA" title={t.specialProjects} />
       {projects.length === 0 ? <div className="wrap py-14"><div className="grid place-items-center rounded-2xl border border-dashed border-rule bg-band/50 px-6 py-20 text-center"><FolderOpen className="mb-3 size-8 text-mute/60" strokeWidth={1.5} aria-hidden /><p className="max-w-sm text-mute">{t.noProjects}</p></div></div>
