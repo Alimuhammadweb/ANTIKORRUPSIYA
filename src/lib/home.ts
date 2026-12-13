@@ -25,7 +25,7 @@ async function auto(kind: HomeKind, categoryId: number | null, lang: L, count: n
   return r.items;
 }
 /** Builds the public homepage entirely from the admin configuration and the database. Nothing is hardcoded. */
-export async function loadHome(lang: L): Promise<HomeBlock[]> {
+export async function loadHome(lang: L, o: { defaults?: boolean } = {}): Promise<HomeBlock[]> {
   type Row = { id: number; kind: HomeKind; categoryId: number | null; enabled: boolean; sortOrder: number; count: number; manual: boolean };
   const rows = await db.rows<Row & { cid: number | null; ckey: string | null; cnames: unknown; cslugs: unknown; cactive: boolean | null }>(sql`
     SELECT s.*, c."id" AS cid, c."key" AS ckey, c."names" AS cnames, c."slugs" AS cslugs, c."active" AS cactive
@@ -35,7 +35,7 @@ export async function loadHome(lang: L): Promise<HomeBlock[]> {
   // A database whose "HomeSection" table has no rows AT ALL (never configured, or created fresh by a repair migration) must not give an empty homepage:
   // the standard blocks are used in memory (negative ids, nothing is written). A table where the editors switched every block off is left as configured.
   const hasAnyRow = configured.length > 0 || (await db.count(sql`SELECT count(*) FROM "HomeSection"`)) > 0;
-  const sections = hasAnyRow ? configured
+  const sections = hasAnyRow && !o.defaults ? configured
     : DEFAULT_SECTIONS.map((d, i) => ({ id: -(i + 1), kind: d.kind, categoryId: null, enabled: true, sortOrder: i, count: d.count, manual: false, category: null, picks: [] as { sectionId: number; articleId: number }[] }));
   const used: number[] = [], out: HomeBlock[] = [];
   for (const s of sections) {

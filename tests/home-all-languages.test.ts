@@ -31,5 +31,9 @@ test("homepage lists published articles of every language, newest first", { skip
       }
       assert.equal(await db.count(sql`SELECT count(*) FROM "HomeSection"`), 0, "nothing was written");
     }
+    { // forced standard blocks (used when the configured blocks hold no article): same result, whatever HomeSection contains
+      const shown = (await loadHome("ru", { defaults: true })).flatMap((b) => b.items.map((x) => x.id)).filter((id) => ids.includes(id));
+      assert.deepEqual([...new Set(shown)], [qqc, ru, uz]);
+    }
   } finally { await f.cleanArticles(ids, [], RUN); }
 });
