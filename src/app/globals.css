@@ -1,4 +1,5 @@
 @import "tailwindcss";
+/* Light (day) mode only: nothing ever sets the .dark class, so every dark: utility stays inactive. The variant is kept so Tailwind does not fall back to the OS dark-mode media query. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ───────────────────────── Design tokens ─────────────────────────
@@ -31,10 +32,6 @@
 :root {
   --paper: #ffffff; --surface: #ffffff; --band: #f4f8fd; --ink: #0d1b2e; --mute: #55667c; --rule: #dbe4ef; --accent-ink: #b45309;
   color-scheme: light;
-}
-.dark {
-  --paper: #14243a; --surface: #1b3050; --band: #172a45; --ink: #eef2f8; --mute: #a9b9cd; --rule: #33496a; --accent-ink: #fbb040;
-  color-scheme: dark;
 }
 html { -webkit-text-size-adjust: 100%; scroll-padding-top: 5rem; }
 body { background: var(--paper); color: var(--ink); font-family: var(--font-sans); font-feature-settings: "cv11", "ss03"; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
@@ -152,7 +149,6 @@ img { max-width: 100%; }
 }
 /* light-mode brand text stays at a darker blue so it keeps AA contrast on white */
 :root { --brand-ink: #1556d8; }
-.dark { --brand-ink: #8db4ff; }
 @layer components {
   .h-sans { font-family: var(--font-sans); font-weight: 700; letter-spacing: -0.012em; line-height: 1.3; text-wrap: balance; }
   .card-pub { background: var(--color-surface); border: 1px solid var(--color-rule); border-radius: 1rem; box-shadow: var(--shadow-card); transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
@@ -171,6 +167,5 @@ img { max-width: 100%; }
   --color-accent-soft: #ffb27c;      /* carousel progress */
 }
 :root { --canvas: #f8fafd; --line: #e2e8f2; }
-.dark { --canvas: #14243a; --line: #33496a; }
 .hero-progress { animation-name: hero-fill; animation-timing-function: linear; animation-fill-mode: forwards; }
 @keyframes hero-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }

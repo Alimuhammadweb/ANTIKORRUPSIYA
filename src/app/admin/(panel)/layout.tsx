@@ -8,7 +8,6 @@ import { adminT } from "@/lib/admin-i18n";
 import { AdminI18nProvider } from "@/components/admin/i18n-client";
 import { AdminDrawer, AdminNav, type NavGroup } from "@/components/admin/admin-nav";
 import type { IconName } from "@/components/admin/nav-icons";
-import { ThemeToggle } from "@/components/theme-toggle";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "ANTIKORRUPSIYA — newsroom", robots: { index: false, follow: false } };
@@ -45,7 +44,6 @@ export default async function Panel({ children }: { children: React.ReactNode })
             <img src="/brand/logo.png" alt="" aria-hidden className="h-6 w-auto rounded bg-navy px-1.5 py-0.5 lg:hidden" />
             <div className="ml-auto flex items-center gap-2">
               <Link href="/" target="_blank" className="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-mute transition-colors hover:bg-band hover:text-ink sm:inline-flex">{t("view_site")}<ExternalLink className="size-3.5" aria-hidden /></Link>
-              <ThemeToggle label={t("switch_theme")} onDark={false} />
             </div>
           </header>
           <div className="mx-auto max-w-[88rem] p-4 sm:p-6 lg:p-8">{children}</div>

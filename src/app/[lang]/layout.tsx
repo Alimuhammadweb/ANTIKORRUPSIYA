@@ -10,7 +10,6 @@ import { buildNav } from "@/lib/nav";
 import { Ticker } from "@/components/ticker";
 import { Suspense } from "react";
 import { LangSwitch } from "@/components/lang-switch";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { MobileNav } from "@/components/mobile-nav";
 import { NavMenu } from "@/components/nav-menu";
 import { ScrollTop } from "@/components/scroll-top";
@@ -36,7 +35,6 @@ export default async function LangLayout({ children, params }: { children: React
         <div className="flex h-16 items-center gap-1.5 px-3">
           <MobileNav nav={nav} searchAction={hp(lang, `/search`)} labels={{ menu: t.menu, close: t.close, sections: t.sections, rubrics: t.rubrics, more: t.more, all: t.allCategories, search: t.search, searchPh: t.searchPh, language: t.language }}>
             <Lang variant="list" />
-            <div className="flex items-center justify-between pt-1 text-sm text-silver"><span>{t.theme}</span><ThemeToggle label={t.theme} round /></div>
             <Social cls="-ml-2 pt-1" />
           </MobileNav>
           <Link href={home} aria-label="ANTIKORRUPSIYA" className="mr-auto min-w-0 shrink"><img src="/brand/logo.png" alt="ANTIKORRUPSIYA" width={1200} height={244} className="h-8 w-auto [filter:drop-shadow(0_0_.5px_rgb(255_255_255/.65))]" /></Link>
@@ -50,7 +48,7 @@ export default async function LangLayout({ children, params }: { children: React
         <div className="border-b border-white/10">
           <div className="wrap flex h-[2.8rem] items-center justify-between text-[14.5px]">
             <p className="inline-flex items-center gap-4 text-white/95"><CalendarDays className="size-5" aria-hidden />{fmtToday(lang)}</p>
-            <div className="flex items-center gap-3"><Social cls="!gap-1.5" /><span className="mx-1 h-5 w-px bg-white/20" aria-hidden /><Link href={hp(lang, `/announcements`)} aria-label={t.announcements} title={t.announcements} className="relative grid size-9 place-items-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white"><Bell className="size-5" aria-hidden />{notices > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-breaking px-1 text-[10px] font-bold leading-none text-white ring-2 ring-night">{notices > 9 ? "9+" : notices}</span>}</Link><Lang /><ThemeToggle label={t.theme} round /></div>
+            <div className="flex items-center gap-3"><Social cls="!gap-1.5" /><span className="mx-1 h-5 w-px bg-white/20" aria-hidden /><Link href={hp(lang, `/announcements`)} aria-label={t.announcements} title={t.announcements} className="relative grid size-9 place-items-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white"><Bell className="size-5" aria-hidden />{notices > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-breaking px-1 text-[10px] font-bold leading-none text-white ring-2 ring-night">{notices > 9 ? "9+" : notices}</span>}</Link><Lang /></div>
           </div>
         </div>
         <div className="relative isolate">
